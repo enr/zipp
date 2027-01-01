@@ -1,5 +1,5 @@
 baseURL = "https://enr.github.io/zipp/"
-languageCode = "en-us"
+locale = "en-us"
 title = "zipp"
 
 disableKinds = ["taxonomy", "term", "RSS", "sitemap"]
