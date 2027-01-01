@@ -141,6 +141,17 @@ Preview the output path without creating the archive:
 $ zipts -N .
 ```
 
+Use it in a script: with `-p` the only thing written to stdout is the absolute path of the archive.
+Errors go to stderr and the exit code is non-zero, in which case stdout is empty:
+
+```bash
+archive=$(zipts -p -o /tmp/backups .) || exit 1
+scp "$archive" backup@example.com:
+```
+
+With `-N -p` the path is printed without creating the archive.
+Flags must come before the input path.
+
 Available flags:
 
 | Flag | Description |
@@ -148,6 +159,7 @@ Available flags:
 | `-x, --exclude` | Exclude files matching pattern (repeatable) |
 | `-o, --out`     | Output directory (defaults to parent of input path) |
 | `-N, --noop`    | Print output path without creating the archive |
+| `-p, --print`   | Print only the absolute path of the archive to stdout, for use in scripts |
 | `-q, --quiet`   | Quiet mode |
 | `-V, --verbose` | Verbose mode |
 

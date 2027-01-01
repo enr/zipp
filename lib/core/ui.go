@@ -40,6 +40,14 @@ func NewUI(verbosity int) *UI {
 	}
 }
 
+// NewStderrUI returns a UI writing every message to os.Stderr, for commands
+// whose stdout is meant to be consumed by other programs.
+func NewStderrUI(verbosity int) *UI {
+	u := NewUI(verbosity)
+	u.stdout = os.Stderr
+	return u
+}
+
 func (u *UI) Error(msg string) {
 	fmt.Fprintln(u.stderr, styleError.Render(msg))
 }

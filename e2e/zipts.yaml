@@ -76,3 +76,42 @@ specs:
         stdout:
           contains_all:
             - Completed
+  print:
+    command:
+      working_dir: ..
+      exe: bin/zipts
+      args:
+        - "--print"
+        - "--out"
+        - "test/work"
+        - "test/data/01"
+      ext:
+        windows: .exe
+    expectations:
+      status:
+        equals_to: 0
+      output:
+        stdout:
+          contains_all:
+            - 01-
+            - .zip
+        stderr:
+          is_empty: true
+  print-missing-input:
+    command:
+      working_dir: ..
+      exe: bin/zipts
+      args:
+        - "--print"
+        - "test/data/notexists"
+      ext:
+        windows: .exe
+    expectations:
+      status:
+        equals_to: 3
+      output:
+        stdout:
+          is_empty: true
+        stderr:
+          contains_all:
+            - not found
