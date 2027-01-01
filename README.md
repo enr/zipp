@@ -12,7 +12,70 @@ Zip utilities:
 - `zipts`: creates a zip file with a timestamp suffix in the name
 - `zipw`: add file to existing zip
 
+The same features can be used from Go code: see [Go library](#go-library).
+
 ![screenshot](Screenshot.jpg "Zipp screenshot")
+
+## Go library
+
+The code behind the commands is also available as a Go library, in the package `zipext`.
+It requires the Go version declared in `go.mod` or later.
+
+```bash
+go get github.com/enr/zipp/lib/zipext@latest
+```
+
+```go
+package main
+
+import (
+	"archive/zip"
+	"fmt"
+	"log"
+
+	"github.com/enr/zipp/lib/zipext"
+)
+
+func main() {
+	// Create an archive containing the directory "project".
+	// The directory of the archive must already exist.
+	if err := zipext.Create("project", "project.zip"); err != nil {
+		log.Fatal(err)
+	}
+
+	// Visit the archive contents.
+	err := zipext.Walk("project.zip", func(f *zip.File, err error) error {
+		if err != nil {
+			return err
+		}
+		fmt.Println(f.Name)
+		return nil
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	// Extract the archive. Files that already exist are not overwritten.
+	if err := zipext.Extract("project.zip", "extracted"); err != nil {
+		log.Fatal(err)
+	}
+}
+```
+
+| Function | Description |
+|----------|-------------|
+| `Create(input, zip)` | Creates an archive; if `input` is a directory, the archive contains the directory itself |
+| `CreateFlat(input, zip)` | Like `Create`, but the archive contains only the contents of the directory |
+| `CreateExcluding(input, zip, exclusions)` | Like `Create`, skipping files whose path in the archive matches one of the regular expressions, such as `\.log$` |
+| `Extract(zip, dir)` | Extracts an archive into `dir`, creating it if its parent exists |
+| `Walk(zip, fn)` | Calls `fn` for each entry of the archive |
+| `IsValidZip(file)` | Reports whether the content of the file is detected as zip, including jar, war and ear files |
+
+### Moving from `github.com/enr/zipext`
+
+The library was previously published as `github.com/enr/zipext`, up to version 0.5.0.
+The functions are the same: replace the import path with `github.com/enr/zipp/lib/zipext`.
+The library is now released together with the commands and follows the zipp version numbers.
 
 ## License
 

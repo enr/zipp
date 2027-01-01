@@ -75,9 +75,6 @@ github.com/enr/qac
 # github.com/enr/runcmd v0.6.1
 ## explicit; go 1.22
 github.com/enr/runcmd
-# github.com/enr/zipext v0.5.0
-## explicit; go 1.15
-github.com/enr/zipext
 # github.com/extemporalgenome/slug v0.0.0-20150414033109-0320c85e32e0
 ## explicit
 github.com/extemporalgenome/slug

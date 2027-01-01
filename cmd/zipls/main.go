@@ -10,7 +10,7 @@ import (
 
 	"charm.land/lipgloss/v2"
 	"github.com/enr/go-files/files"
-	"github.com/enr/zipext"
+	"github.com/enr/zipp/lib/zipext"
 	"github.com/mattn/go-isatty"
 	"github.com/urfave/cli"
 

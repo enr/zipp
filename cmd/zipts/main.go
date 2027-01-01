@@ -11,7 +11,7 @@ import (
 	"strings"
 
 	"github.com/enr/go-files/files"
-	"github.com/enr/zipext"
+	"github.com/enr/zipp/lib/zipext"
 	"github.com/urfave/cli"
 
 	"github.com/enr/zipp/lib/core"
