@@ -133,7 +133,11 @@ var exclusionsTests = []testex{
 func TestIsExcluded(t *testing.T) {
 	var actual bool
 	for _, ex := range exclusionsTests {
-		actual = isExcluded(ex.input, ex.exclusions)
+		compiled, err := compileExclusions(ex.exclusions)
+		if err != nil {
+			t.Fatal(err)
+		}
+		actual = isExcluded(ex.input, compiled)
 		if actual != ex.expected {
 			t.Errorf("Expected %v but got %v for isExcluded '%s' %v", ex.expected, actual, ex.input, ex.exclusions)
 		}
@@ -411,10 +415,26 @@ func TestExtractZipSlip(t *testing.T) {
 	}
 }
 
-func TestIsExcludedInvalidRegex(t *testing.T) {
-	// must not panic on invalid POSIX regex
-	result := isExcluded("target/foo.java", []string{"["})
-	_ = result
+func TestCreateExcludingInvalidRegex(t *testing.T) {
+	zipPath := filepath.Join(t.TempDir(), "invalid-regex.zip")
+	err := CreateExcluding("testdata/files", zipPath, []string{"*.log"})
+	if err == nil || !strings.Contains(err.Error(), "*.log") {
+		t.Errorf("expected an error naming the invalid exclusion, got %v", err)
+	}
+	if files.Exists(zipPath) {
+		t.Error("zip created despite the invalid exclusion")
+	}
+}
+
+func TestCreateWriteError(t *testing.T) {
+	// every write to /dev/full fails as if the disk were full
+	const full = "/dev/full"
+	if !files.Exists(full) {
+		t.Skip("no " + full)
+	}
+	if err := Create("testdata/files", full); err == nil {
+		t.Error("expected an error creating a zip on a full disk, got nil")
+	}
 }
 
 func deleteFile(path string, t *testing.T) {

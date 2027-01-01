@@ -115,3 +115,25 @@ specs:
         stderr:
           contains_all:
             - not found
+  invalid-exclude:
+    command:
+      working_dir: ..
+      exe: bin/zipts
+      args:
+        - "--print"
+        - "--exclude"
+        - "*.log"
+        - "--out"
+        - "test/work"
+        - "test/data/01"
+      ext:
+        windows: .exe
+    expectations:
+      status:
+        equals_to: 5
+      output:
+        stdout:
+          is_empty: true
+        stderr:
+          contains_all:
+            - "*.log"

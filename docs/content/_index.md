@@ -126,8 +126,10 @@ Completed /home/enrico/Projects/zipp/testdata-20210227173843.zip
 It is possible to exclude files from zip:
 
 ```bash
-$ zipts -x '\.git/*' -x 'vendor/*' .
+$ zipts -x '\.git/' -x '\.log$' .
 ```
+
+Exclusions are regular expressions, not shell patterns such as `*.log`: if one is not valid, `zipts` reports an error and does not create the archive.
 
 Write the archive to a specific output directory:
 
@@ -156,7 +158,7 @@ Available flags:
 
 | Flag | Description |
 |------|-------------|
-| `-x, --exclude` | Exclude files matching pattern (repeatable) |
+| `-x, --exclude` | Exclude files matching regular expression (repeatable) |
 | `-o, --out`     | Output directory (defaults to parent of input path) |
 | `-N, --noop`    | Print output path without creating the archive |
 | `-p, --print`   | Print only the absolute path of the archive to stdout, for use in scripts |

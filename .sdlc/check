@@ -49,7 +49,7 @@ hash golint 2>/dev/null || {
 }
 
 hash goimports 2>/dev/null || {
-  go install golang.org/x/tools/cmd/goimports@latest
+  go install golang.org/x/tools/cmd/goimports@v0.49.0
 }
 
 hash gocyclo 2>/dev/null || {

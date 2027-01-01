@@ -66,7 +66,7 @@ func main() {
 |----------|-------------|
 | `Create(input, zip)` | Creates an archive; if `input` is a directory, the archive contains the directory itself |
 | `CreateFlat(input, zip)` | Like `Create`, but the archive contains only the contents of the directory |
-| `CreateExcluding(input, zip, exclusions)` | Like `Create`, skipping files whose path in the archive matches one of the regular expressions, such as `\.log$` |
+| `CreateExcluding(input, zip, exclusions)` | Like `Create`, skipping files whose path in the archive matches one of the regular expressions, such as `\.log$`; an invalid expression is an error |
 | `Extract(zip, dir)` | Extracts an archive into `dir`, creating it if its parent exists |
 | `Walk(zip, fn)` | Calls `fn` for each entry of the archive |
 | `IsValidZip(file)` | Reports whether the content of the file is detected as zip, including jar, war and ear files |
