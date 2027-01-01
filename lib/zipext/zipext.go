@@ -1,3 +1,4 @@
+// Package zipext creates, extracts and reads zip archives.
 package zipext
 
 import (
@@ -263,7 +264,7 @@ func Create(inputPath string, zipPath string) error {
 	return createZip(inputPath, zipPath, ctx)
 }
 
-// Create build a zip containing inputPath but excluding files matching `exclusions` regex.
+// CreateExcluding builds a zip containing inputPath but excluding files matching `exclusions` regex.
 // If inputPath is a directory the zip will contain the directory
 func CreateExcluding(inputPath string, zipPath string, exclusions []string) error {
 	ctx := context{
