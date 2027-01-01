@@ -134,7 +134,14 @@ func Extract(archivePath string, extractPath string) error {
 	return nil
 }
 
-func extractFile(f *zip.File, destination string) error {
+// closeKeepingError closes c, storing the failure in err unless it already holds one.
+func closeKeepingError(c io.Closer, err *error) {
+	if closeErr := c.Close(); closeErr != nil && *err == nil {
+		*err = closeErr
+	}
+}
+
+func extractFile(f *zip.File, destination string) (err error) {
 	s, err := f.Open()
 	if err != nil {
 		return err
@@ -144,7 +151,7 @@ func extractFile(f *zip.File, destination string) error {
 	if err != nil {
 		return err
 	}
-	defer d.Close()
+	defer closeKeepingError(d, &err)
 	_, err = io.Copy(d, s)
 	return err
 }
@@ -239,7 +246,7 @@ func walkDirectory(startPath string, tw *zip.Writer, basePath2 string, ctx conte
 type context struct {
 	createBaseDir bool
 	zipPath       string
-	exclusions    []string
+	exclusions    []*regexp.Regexp
 }
 
 // CreateFlat build a zip containing inputPath.
@@ -248,7 +255,6 @@ func CreateFlat(inputPath string, zipPath string) error {
 	ctx := context{
 		createBaseDir: false,
 		zipPath:       zipPath,
-		exclusions:    []string{},
 	}
 	return createZip(inputPath, zipPath, ctx)
 }
@@ -259,44 +265,54 @@ func Create(inputPath string, zipPath string) error {
 	ctx := context{
 		createBaseDir: true,
 		zipPath:       zipPath,
-		exclusions:    []string{},
 	}
 	return createZip(inputPath, zipPath, ctx)
 }
 
 // CreateExcluding builds a zip containing inputPath but excluding files matching `exclusions` regex.
 // If inputPath is a directory the zip will contain the directory
+// An error is returned, and no zip is created, if an exclusion is not a valid POSIX regular expression.
 func CreateExcluding(inputPath string, zipPath string, exclusions []string) error {
+	compiled, err := compileExclusions(exclusions)
+	if err != nil {
+		return err
+	}
 	ctx := context{
 		createBaseDir: true,
 		zipPath:       zipPath,
-		exclusions:    exclusions,
+		exclusions:    compiled,
 	}
 	return createZip(inputPath, zipPath, ctx)
 }
 
-func isExcluded(inputPath string, exclusions []string) bool {
-	if inputPath == "" {
-		return false
-	}
-	var matched bool
+func compileExclusions(exclusions []string) ([]*regexp.Regexp, error) {
+	compiled := make([]*regexp.Regexp, 0, len(exclusions))
 	for _, ex := range exclusions {
 		if ex == "" {
 			continue
 		}
 		r, err := regexp.CompilePOSIX(ex)
 		if err != nil {
-			continue
+			return nil, fmt.Errorf("invalid exclusion %q, expected a regular expression: %w", ex, err)
 		}
-		matched = r.MatchString(inputPath)
-		if matched {
+		compiled = append(compiled, r)
+	}
+	return compiled, nil
+}
+
+func isExcluded(inputPath string, exclusions []*regexp.Regexp) bool {
+	if inputPath == "" {
+		return false
+	}
+	for _, r := range exclusions {
+		if r.MatchString(inputPath) {
 			return true
 		}
 	}
 	return false
 }
 
-func createZip(inputPath string, zipPath string, ctx context) error {
+func createZip(inputPath string, zipPath string, ctx context) (err error) {
 	inPath := strings.TrimSpace(inputPath)
 	outFilePath := strings.TrimSpace(zipPath)
 	if inPath == "" || outFilePath == "" {
@@ -312,9 +328,10 @@ func createZip(inputPath string, zipPath string, ctx context) error {
 	if err != nil {
 		return err
 	}
-	defer fw.Close()
+	// Closing flushes data to disk: the zip is complete only if it succeeds.
+	defer closeKeepingError(fw, &err)
 	zw := zip.NewWriter(fw)
-	defer zw.Close()
+	defer closeKeepingError(zw, &err)
 	if files.IsDir(inPath) {
 		err = walkDirectory(inPath, zw, inPath, ctx)
 		if err != nil {

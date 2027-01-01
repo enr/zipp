@@ -165,7 +165,7 @@ func main() {
 		cli.BoolFlag{Name: "verbose, V", Usage: "verbose mode"},
 		cli.BoolFlag{Name: "print, p", Usage: "print only the absolute path of the archive to stdout, for use in scripts"},
 		cli.StringFlag{Name: "out, o", Usage: "output directory"},
-		cli.StringSliceFlag{Name: "exclude, x", Usage: "exclude files matching pattern (repeatable)"},
+		cli.StringSliceFlag{Name: "exclude, x", Usage: "exclude files matching regular expression (repeatable)"},
 	}
 	app.Action = mainAction
 	app.Run(os.Args)
