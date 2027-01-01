@@ -67,12 +67,14 @@ func main() {
 | `Create(input, zip)` | Creates an archive; if `input` is a directory, the archive contains the directory itself |
 | `CreateFlat(input, zip)` | Like `Create`, but the archive contains only the contents of the directory |
 | `CreateExcluding(input, zip, exclusions)` | Like `Create`, skipping files whose path in the archive matches one of the regular expressions, such as `\.log$`; an invalid expression is an error |
+| `CreateWithOptions(input, zip, options)` | Like `Create`, with the choices in `Options`: `Flat`, `Exclusions` and `FollowSymlinks` |
 | `Extract(zip, dir)` | Extracts an archive into `dir`, creating it if its parent exists |
 | `Walk(zip, fn)` | Calls `fn` for each entry of the archive |
 | `IsValidZip(file)` | Reports whether the content of the file is detected as zip, including jar, war and ear files |
 
-Symbolic links are followed: the archive contains the files they lead to, even if they are outside `input`.
-Broken links, and links leading back to a directory that contains them, are skipped.
+Symbolic links inside `input` are stored as links, and `Extract` restores them; the files they lead to are not read.
+To archive those files in place of the links, set `FollowSymlinks`, but only for directories you trust: a link could add private files, such as those in `~/.ssh`, to the archive.
+`Extract` never writes outside `dir`, but a restored link can lead outside of it: take care when reading files extracted from archives you do not trust.
 
 ### Moving from `github.com/enr/zipext`
 

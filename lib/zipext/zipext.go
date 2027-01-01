@@ -14,6 +14,9 @@ import (
 	"github.com/enr/go-files/files"
 )
 
+// maxLinkTarget is the longest target accepted extracting a symbolic link, far over the limits of file systems.
+const maxLinkTarget = 64 * 1024
+
 // WalkFunc is the type of the function called for each file or directory
 // visited by Walk.
 //
@@ -84,7 +87,11 @@ func IsValidZip(maybeZip string) (bool, error) {
 	return v, nil
 }
 
-// Extract contents of archivePath into the extractPath
+// Extract contents of archivePath into the extractPath.
+// Files that already exist are not overwritten.
+//
+// Symbolic links are restored with the target they have in the archive, which can be outside extractPath.
+// Nothing is written outside extractPath: an archive trying to do it, even through a link, causes an error.
 func Extract(archivePath string, extractPath string) error {
 	zipPath := strings.TrimSpace(archivePath)
 	destinationPath := strings.TrimSpace(extractPath)
@@ -102,36 +109,50 @@ func Extract(archivePath string, extractPath string) error {
 		return err
 	}
 	defer r.Close()
-	destinationBaseDir := filepath.ToSlash(destinationPath)
-	if err := os.MkdirAll(destinationBaseDir, 0755); err != nil {
+	if err := os.MkdirAll(destinationPath, 0755); err != nil {
 		return err
 	}
-	absDestBase := filepath.Clean(destinationBaseDir)
+	// The root refuses to follow links leading outside of it.
+	root, err := os.OpenRoot(destinationPath)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	// Links are created last, so that no entry of the archive is written through them.
+	links := []*zip.File{}
 	for _, f := range r.File {
-		destination := filepath.Clean(filepath.Join(absDestBase, filepath.FromSlash(f.Name)))
-		rel, relErr := filepath.Rel(absDestBase, destination)
-		if relErr != nil || strings.HasPrefix(rel, "..") {
-			return fmt.Errorf("illegal file path in archive: %s", f.Name)
-		}
-		destination = filepath.ToSlash(destination)
-		if f.FileInfo().IsDir() {
-			if err := os.MkdirAll(destination, 0755); err != nil {
-				return err
-			}
+		if f.Mode()&os.ModeSymlink != 0 {
+			links = append(links, f)
 			continue
 		}
-		basepath := dirname(destination)
-		if err := os.MkdirAll(basepath, 0755); err != nil {
+		if err := extractEntry(f, root, extractFile); err != nil {
 			return err
 		}
-		if files.Exists(destination) {
-			continue
-		}
-		if err := extractFile(f, destination); err != nil {
+	}
+	for _, f := range links {
+		if err := extractEntry(f, root, extractLink); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func extractEntry(f *zip.File, root *os.Root, extract func(*zip.File, *os.Root, string) error) error {
+	// The leading slash is ignored, as if the name was relative to the root.
+	name := filepath.Clean(strings.TrimLeft(filepath.FromSlash(f.Name), string(os.PathSeparator)))
+	if !filepath.IsLocal(name) {
+		return fmt.Errorf("illegal file path in archive: %s", f.Name)
+	}
+	if f.FileInfo().IsDir() {
+		return root.MkdirAll(name, 0755)
+	}
+	if err := root.MkdirAll(filepath.Dir(name), 0755); err != nil {
+		return err
+	}
+	if _, err := root.Lstat(name); err == nil {
+		return nil
+	}
+	return extract(f, root, name)
 }
 
 // closeKeepingError closes c, storing the failure in err unless it already holds one.
@@ -141,19 +162,35 @@ func closeKeepingError(c io.Closer, err *error) {
 	}
 }
 
-func extractFile(f *zip.File, destination string) (err error) {
+func extractFile(f *zip.File, root *os.Root, name string) (err error) {
 	s, err := f.Open()
 	if err != nil {
 		return err
 	}
 	defer s.Close()
-	d, err := os.Create(destination)
+	d, err := root.Create(name)
 	if err != nil {
 		return err
 	}
 	defer closeKeepingError(d, &err)
 	_, err = io.Copy(d, s)
 	return err
+}
+
+func extractLink(f *zip.File, root *os.Root, name string) error {
+	s, err := f.Open()
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	target, err := io.ReadAll(io.LimitReader(s, maxLinkTarget+1))
+	if err != nil {
+		return err
+	}
+	if len(target) > maxLinkTarget {
+		return fmt.Errorf("target of symbolic link too long in archive: %s", f.Name)
+	}
+	return root.Symlink(filepath.FromSlash(string(target)), name)
 }
 
 func dirname(path string) string {
@@ -192,12 +229,30 @@ func addToZip(fp string, tw *zip.Writer, fi os.FileInfo, internalPath string) er
 	return nil
 }
 
+func addLinkToZip(fp string, tw *zip.Writer, fi os.FileInfo, internalPath string) error {
+	target, err := os.Readlink(fp)
+	if err != nil {
+		return err
+	}
+	header, err := zip.FileInfoHeader(fi)
+	if err != nil {
+		return err
+	}
+	header.Name = internalPath
+	w, err := tw.CreateHeader(header)
+	if err != nil {
+		return err
+	}
+	_, err = io.WriteString(w, filepath.ToSlash(target))
+	return err
+}
+
 // Preferred ReadDir to filepath.Walk because...
 // From filepath.Walk docs:
 // for very large directories Walk can be inefficient. Walk does not follow symbolic links.
 //
-// Symbolic links are followed. The ancestors are the directories being walked:
-// meeting one of them again means that a link leads back to it, so it is skipped.
+// The ancestors are the directories being walked: meeting one of them again means
+// that a followed link leads back to it, so it is skipped.
 func walkDirectory(startPath string, tw *zip.Writer, basePath2 string, ctx context, ancestors []os.FileInfo) error {
 	basePath, err := filepath.Abs(basePath2)
 	if err != nil {
@@ -235,12 +290,15 @@ func walkDirectory(startPath string, tw *zip.Writer, basePath2 string, ctx conte
 	return nil
 }
 
-// addEntry adds to the zip a file, or the contents of a directory, following it if it is a symbolic link.
+// addEntry adds to the zip a file, a symbolic link or the contents of a directory.
 func addEntry(curPath string, fi os.FileInfo, tw *zip.Writer, basePath string, ctx context, ancestors []os.FileInfo) error {
 	internalPath := internalPathOf(curPath, basePath, ctx)
 	if fi.Mode()&os.ModeSymlink != 0 {
 		if isExcluded(internalPath, ctx.exclusions) {
 			return nil
+		}
+		if !ctx.followSymlinks {
+			return addLinkToZip(curPath, tw, fi, internalPath)
 		}
 		target, err := os.Stat(curPath)
 		if err != nil {
@@ -277,43 +335,58 @@ func containsFile(fis []os.FileInfo, fi os.FileInfo) bool {
 }
 
 type context struct {
-	createBaseDir bool
-	zipInfo       os.FileInfo
-	exclusions    []*regexp.Regexp
+	createBaseDir  bool
+	followSymlinks bool
+	zipInfo        os.FileInfo
+	exclusions     []*regexp.Regexp
+}
+
+// Options changes how CreateWithOptions builds a zip. The zero value is the behavior of Create.
+type Options struct {
+	// Flat leaves the input directory itself out of the zip, which contains only its contents.
+	Flat bool
+	// Exclusions are POSIX regular expressions: files whose path in the zip matches one of them are skipped.
+	Exclusions []string
+	// FollowSymlinks adds the files that symbolic links lead to, even outside the input directory,
+	// in place of the links. Do not use it on directories from untrusted sources:
+	// a link could add private files to the zip.
+	// Broken links, and links leading back to a directory that contains them, are skipped.
+	FollowSymlinks bool
 }
 
 // CreateFlat build a zip containing inputPath.
 // If inputPath is a directory the zip will contain the directory contents
 func CreateFlat(inputPath string, zipPath string) error {
-	ctx := context{
-		createBaseDir: false,
-	}
-	return createZip(inputPath, zipPath, ctx)
+	return CreateWithOptions(inputPath, zipPath, Options{Flat: true})
 }
 
 // Create build a zip containing inputPath.
 // If inputPath is a directory the zip will contain the directory
 //
-// Symbolic links are followed: the zip contains the files they lead to, even outside inputPath.
-// Broken links, and links leading back to a directory that contains them, are skipped.
+// Symbolic links found in the directory are stored as links, without reading the files they lead to.
+// If inputPath itself is a link, it is followed.
 func Create(inputPath string, zipPath string) error {
-	ctx := context{
-		createBaseDir: true,
-	}
-	return createZip(inputPath, zipPath, ctx)
+	return CreateWithOptions(inputPath, zipPath, Options{})
 }
 
 // CreateExcluding builds a zip containing inputPath but excluding files matching `exclusions` regex.
 // If inputPath is a directory the zip will contain the directory
 // An error is returned, and no zip is created, if an exclusion is not a valid POSIX regular expression.
 func CreateExcluding(inputPath string, zipPath string, exclusions []string) error {
-	compiled, err := compileExclusions(exclusions)
+	return CreateWithOptions(inputPath, zipPath, Options{Exclusions: exclusions})
+}
+
+// CreateWithOptions builds a zip containing inputPath, as Create does, with the given options.
+// An error is returned, and no zip is created, if an exclusion is not a valid POSIX regular expression.
+func CreateWithOptions(inputPath string, zipPath string, options Options) error {
+	compiled, err := compileExclusions(options.Exclusions)
 	if err != nil {
 		return err
 	}
 	ctx := context{
-		createBaseDir: true,
-		exclusions:    compiled,
+		createBaseDir:  !options.Flat,
+		followSymlinks: options.FollowSymlinks,
+		exclusions:     compiled,
 	}
 	return createZip(inputPath, zipPath, ctx)
 }

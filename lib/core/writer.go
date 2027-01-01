@@ -85,7 +85,7 @@ func (w *ZipWriter) Write(params WriterRequest) error {
 			e.innerPath = v
 		}
 		lastPath = e.path
-		lastExpanded, err = extractToTmp(e.path)
+		lastExpanded, err = extractStep(e, lastExpanded)
 		if err != nil {
 			w.ui.Errorf(`%s error extracting %s`, v, e.path)
 			break
@@ -169,6 +169,16 @@ func (w *ZipWriter) dryRun(params WriterRequest) error {
 	return nil
 }
 
+// extractStep extracts the archive of the step; outerDir contains the archive enclosing it, if any.
+func extractStep(s step, outerDir string) (string, error) {
+	if outerDir != "" {
+		if err := checkNoLinks(outerDir, s.innerPath); err != nil {
+			return "", err
+		}
+	}
+	return extractToTmp(s.path)
+}
+
 func extractToTmp(zipPath string) (string, error) {
 	if !files.IsRegular(zipPath) {
 		return "", fmt.Errorf(`invalid zip file "%s"`, zipPath)
@@ -184,9 +194,25 @@ func extractToTmp(zipPath string) (string, error) {
 	return dir, nil
 }
 
+// checkNoLinks returns an error if innerPath crosses a symbolic link stored in the archive extracted in dir:
+// reading or writing through it could reach files outside the archive.
+func checkNoLinks(dir string, innerPath string) error {
+	current := dir
+	for _, name := range strings.Split(filepath.ToSlash(filepath.Clean(innerPath)), "/") {
+		current = filepath.Join(current, name)
+		if fi, err := os.Lstat(current); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("%q crosses a symbolic link in the archive", innerPath)
+		}
+	}
+	return nil
+}
+
 func addFileToTmp(fileToAdd string, dir string, innerPath string) error {
 	if len(strings.TrimSpace(innerPath)) == 0 {
 		innerPath = fileToAdd
+	}
+	if err := checkNoLinks(dir, innerPath); err != nil {
+		return err
 	}
 	innerAbsolutePath := path.Join(dir, innerPath)
 	innerDir, err := filepath.Abs(filepath.Dir(innerAbsolutePath))
