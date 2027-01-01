@@ -4,6 +4,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -34,6 +35,9 @@ type runConfig struct {
 	Exclude   []string
 	Verbose   bool
 	Quiet     bool
+	// Print writes only the archive path to Stdout, for use in scripts.
+	Print  bool
+	Stdout io.Writer
 }
 
 func mainAction(c *cli.Context) {
@@ -44,17 +48,30 @@ func mainAction(c *cli.Context) {
 	if c.Bool("quiet") {
 		verbosity = core.VerbosityQuiet
 	}
-	ui = core.NewUI(verbosity)
+	printPath := c.Bool("print")
+	if printPath {
+		// stdout is reserved for the archive path
+		if !c.Bool("verbose") {
+			verbosity = core.VerbosityQuiet
+		}
+		ui = core.NewStderrUI(verbosity)
+	} else {
+		ui = core.NewUI(verbosity)
+	}
 
 	if len(c.Args()) < 1 {
 		ui.Error(missingParamInputPath)
 		ui.Errorf("Hint:  %s", core.Hint("missing_arg"))
-		cli.ShowAppHelp(c)
+		if !printPath {
+			cli.ShowAppHelp(c)
+		}
 		os.Exit(3)
 	}
 
 	showHelp := func() {
-		cli.ShowAppHelp(c)
+		if !printPath {
+			cli.ShowAppHelp(c)
+		}
 	}
 	runConfig := runConfig{
 		Args:      c.Args(),
@@ -63,6 +80,8 @@ func mainAction(c *cli.Context) {
 		Exclude:   c.StringSlice("exclude"),
 		Verbose:   c.Bool("verbose"),
 		Quiet:     c.Bool("quiet"),
+		Print:     printPath,
+		Stdout:    os.Stdout,
 	}
 	os.Exit(run(runConfig, showHelp))
 }
@@ -78,7 +97,7 @@ func run(c runConfig, showHelp func()) int {
 	if !files.Exists(inputDirPath) {
 		ui.Errorf("%s not found. exit", inputDirPath)
 		ui.Errorf("Hint:  %s", core.Hint("file_not_found"))
-		if !noop {
+		if !noop || c.Print {
 			showHelp()
 			return 3
 		}
@@ -87,7 +106,7 @@ func run(c runConfig, showHelp func()) int {
 	exclusions := c.Exclude
 	suffix := core.Timestamp()
 	targetFilePath, err := resolveOutputPath(inputDirPath, suffix, outputDirectory)
-	if noop {
+	if noop && !c.Print {
 		ui.Lifecyclef("Output file: %s", targetFilePath)
 		if err != nil {
 			ui.Errorf("Calling zipts in this way you have an error: %v", err)
@@ -98,6 +117,9 @@ func run(c runConfig, showHelp func()) int {
 		ui.Errorf("Error %v", err)
 		ui.Errorf("Hint:  %s", core.Hint("output_dir_not_found"))
 		return 4
+	}
+	if noop {
+		return printArchivePath(c.Stdout, targetFilePath)
 	}
 	ui.Confidentialf("Writing to: %s", targetFilePath)
 
@@ -117,6 +139,18 @@ func run(c runConfig, showHelp func()) int {
 		return 5
 	}
 	ui.Successf("Completed %s", targetFilePath)
+	if c.Print {
+		return printArchivePath(c.Stdout, targetFilePath)
+	}
+	return 0
+}
+
+// printArchivePath writes the bare path, with no styling, so that it can be captured by scripts.
+func printArchivePath(w io.Writer, archivePath string) int {
+	if _, err := fmt.Fprintln(w, archivePath); err != nil {
+		ui.Errorf("Error writing output path: %v", err)
+		return 6
+	}
 	return 0
 }
 
@@ -129,6 +163,7 @@ func main() {
 		cli.BoolFlag{Name: "noop, N", Usage: "noop mode: print output path without creating the archive"},
 		cli.BoolFlag{Name: "quiet, q", Usage: "quiet mode"},
 		cli.BoolFlag{Name: "verbose, V", Usage: "verbose mode"},
+		cli.BoolFlag{Name: "print, p", Usage: "print only the absolute path of the archive to stdout, for use in scripts"},
 		cli.StringFlag{Name: "out, o", Usage: "output directory"},
 		cli.StringSliceFlag{Name: "exclude, x", Usage: "exclude files matching pattern (repeatable)"},
 	}
