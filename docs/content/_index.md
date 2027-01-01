@@ -63,6 +63,7 @@ Available flags:
 | `--no-overwrite` | Abort with an error if the entry already exists |
 | `-q, --quiet`    | Quiet mode |
 | `-V, --verbose`  | Verbose mode |
+| `--completion` | Print the completion script for a shell: `bash`, `zsh` or `fish` |
 
 ## Zipls
 
@@ -114,6 +115,7 @@ Available flags:
 | `-t, --time`    | Show modification time |
 | `--sort`        | Sort order: `none` (default), `name`, `size`, `date` |
 | `-r, --reverse` | Reverse sort order |
+| `--completion` | Print the completion script for a shell: `bash`, `zsh` or `fish` |
 
 ## Zipts
 
@@ -179,6 +181,29 @@ Available flags:
 | `-p, --print`   | Print only the absolute path of the archive to stdout, for use in scripts |
 | `-q, --quiet`   | Quiet mode |
 | `-V, --verbose` | Verbose mode |
+| `--completion` | Print the completion script for a shell: `bash`, `zsh` or `fish` |
+
+## Shell completion
+
+Every command prints its own completion script for bash, zsh and fish, with the options of the installed version.
+
+For bash, add to `~/.bashrc`:
+
+```bash
+for c in zipls zipts zipw; do eval "$($c --completion bash)"; done
+```
+
+For zsh, add to `~/.zshrc`, after `compinit`:
+
+```bash
+for c in zipls zipts zipw; do eval "$($c --completion zsh)"; done
+```
+
+For fish, add to `~/.config/fish/config.fish`:
+
+```bash
+for c in zipls zipts zipw; $c --completion fish | source; end
+```
 
 ## License
 

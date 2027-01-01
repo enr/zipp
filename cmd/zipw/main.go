@@ -117,8 +117,15 @@ func runApp(args []string) {
 		cli.BoolFlag{Name: "dry-run, N", Usage: "print what would happen without modifying any file"},
 		cli.BoolFlag{Name: "force", Usage: "overwrite existing entries without prompting"},
 		cli.BoolFlag{Name: "no-overwrite", Usage: "abort with an error if the entry already exists"},
+		core.CompletionFlag,
 	}
 
-	app.Action = mainAction
+	app.Action = core.Completion{
+		Values: map[string]core.Suggestion{
+			"file":   core.SuggestFiles,
+			"zip":    core.SuggestArchives,
+			"params": core.SuggestFiles,
+		},
+	}.Action(mainAction)
 	app.Run(args)
 }

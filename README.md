@@ -16,6 +16,28 @@ The same features can be used from Go code: see [Go library](#go-library).
 
 ![screenshot](Screenshot.jpg "Zipp screenshot")
 
+## Shell completion
+
+Every command prints its own completion script for bash, zsh and fish, with the options of the installed version.
+
+For bash, add to `~/.bashrc`:
+
+```bash
+for c in zipls zipts zipw; do eval "$($c --completion bash)"; done
+```
+
+For zsh, add to `~/.zshrc`, after `compinit`:
+
+```bash
+for c in zipls zipts zipw; do eval "$($c --completion zsh)"; done
+```
+
+For fish, add to `~/.config/fish/config.fish`:
+
+```bash
+for c in zipls zipts zipw; $c --completion fish | source; end
+```
+
 ## Go library
 
 The code behind the commands is also available as a Go library, in the package `zipext`.

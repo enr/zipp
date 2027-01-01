@@ -155,3 +155,21 @@ specs:
         stdout:
           contains_all:
             - Completed
+  completion:
+    command:
+      working_dir: ..
+      exe: bin/zipts
+      args:
+        - "--completion"
+        - "bash"
+      ext:
+        windows: .exe
+    expectations:
+      status:
+        equals_to: 0
+      output:
+        stdout:
+          contains_all:
+            - "complete -o filenames -F _zipts zipts"
+        stderr:
+          is_empty: true
