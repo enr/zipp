@@ -131,6 +131,8 @@ $ zipts -x '\.git/' -x '\.log$' .
 
 Exclusions are regular expressions, not shell patterns such as `*.log`: if one is not valid, `zipts` reports an error and does not create the archive.
 
+Symbolic links are followed: the archive contains the files they lead to, even if they are outside the directory. To leave a link out, exclude it: `-x 'path/to/link$'`. Broken links, and links leading back to a directory that contains them, are skipped.
+
 Write the archive to a specific output directory:
 
 ```bash

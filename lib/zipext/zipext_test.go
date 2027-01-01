@@ -3,6 +3,7 @@ package zipext
 import (
 	"archive/zip"
 	"fmt"
+	"io"
 	"io/ioutil"
 	"os"
 	"path/filepath"
@@ -434,6 +435,107 @@ func TestCreateWriteError(t *testing.T) {
 	}
 	if err := Create("testdata/files", full); err == nil {
 		t.Error("expected an error creating a zip on a full disk, got nil")
+	}
+}
+
+// symlink creates a link, skipping the test where that is not permitted, as on some Windows systems.
+func symlink(t *testing.T, target string, link string) {
+	t.Helper()
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("cannot create symbolic links: %v", err)
+	}
+}
+
+func writeFile(t *testing.T, path string, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// zipContents maps the name of each entry to its content, failing if an entry is not a regular file.
+func zipContents(t *testing.T, zipPath string) map[string]string {
+	t.Helper()
+	contents := map[string]string{}
+	err := Walk(zipPath, func(f *zip.File, err error) error {
+		if err != nil {
+			return err
+		}
+		if !f.Mode().IsRegular() {
+			t.Errorf("%s has mode %v, expected a regular file", f.Name, f.Mode())
+		}
+		r, err := f.Open()
+		if err != nil {
+			return err
+		}
+		defer r.Close()
+		b, err := io.ReadAll(r)
+		if _, found := contents[f.Name]; found {
+			t.Errorf("duplicate entry %s", f.Name)
+		}
+		contents[f.Name] = string(b)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return contents
+}
+
+func TestCreateFollowsSymlinks(t *testing.T) {
+	root := t.TempDir()
+	project := filepath.Join(root, "project")
+	writeFile(t, filepath.Join(project, "src", "a.txt"), "a")
+	writeFile(t, filepath.Join(root, "outside", "b.txt"), "b")
+	symlink(t, "src", filepath.Join(project, "dirlink"))
+	symlink(t, filepath.Join("src", "a.txt"), filepath.Join(project, "filelink"))
+	symlink(t, filepath.Join("..", "outside"), filepath.Join(project, "outlink"))
+	symlink(t, "missing", filepath.Join(project, "broken"))
+
+	zipPath := filepath.Join(root, "out.zip")
+	tests := []struct {
+		name     string
+		create   func() error
+		expected map[string]string
+	}{
+		{"Create", func() error { return Create(project, zipPath) }, map[string]string{
+			"project/src/a.txt": "a", "project/dirlink/a.txt": "a", "project/filelink": "a", "project/outlink/b.txt": "b"}},
+		{"CreateFlat", func() error { return CreateFlat(project, zipPath) }, map[string]string{
+			"src/a.txt": "a", "dirlink/a.txt": "a", "filelink": "a", "outlink/b.txt": "b"}},
+		{"CreateExcluding", func() error { return CreateExcluding(project, zipPath, []string{"link$"}) }, map[string]string{
+			"project/src/a.txt": "a"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := tt.create(); err != nil {
+				t.Fatal(err)
+			}
+			if actual := zipContents(t, zipPath); !reflect.DeepEqual(actual, tt.expected) {
+				t.Errorf("expected %v, got %v", tt.expected, actual)
+			}
+		})
+	}
+}
+
+func TestCreateSymlinkCycles(t *testing.T) {
+	root := t.TempDir()
+	project := filepath.Join(root, "project")
+	writeFile(t, filepath.Join(project, "src", "a.txt"), "a")
+	symlink(t, "..", filepath.Join(project, "src", "up"))
+	symlink(t, "self", filepath.Join(project, "self"))
+	// leads to the parent of the project, where the zip is being written
+	symlink(t, "..", filepath.Join(project, "parent"))
+
+	zipPath := filepath.Join(root, "out.zip")
+	if err := Create(project, zipPath); err != nil {
+		t.Fatal(err)
+	}
+	expected := map[string]string{"project/src/a.txt": "a"}
+	if actual := zipContents(t, zipPath); !reflect.DeepEqual(actual, expected) {
+		t.Errorf("expected %v, got %v", expected, actual)
 	}
 }
 

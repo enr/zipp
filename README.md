@@ -71,6 +71,9 @@ func main() {
 | `Walk(zip, fn)` | Calls `fn` for each entry of the archive |
 | `IsValidZip(file)` | Reports whether the content of the file is detected as zip, including jar, war and ear files |
 
+Symbolic links are followed: the archive contains the files they lead to, even if they are outside `input`.
+Broken links, and links leading back to a directory that contains them, are skipped.
+
 ### Moving from `github.com/enr/zipext`
 
 The library was previously published as `github.com/enr/zipext`, up to version 0.5.0.

@@ -195,7 +195,10 @@ func addToZip(fp string, tw *zip.Writer, fi os.FileInfo, internalPath string) er
 // Preferred ReadDir to filepath.Walk because...
 // From filepath.Walk docs:
 // for very large directories Walk can be inefficient. Walk does not follow symbolic links.
-func walkDirectory(startPath string, tw *zip.Writer, basePath2 string, ctx context) error {
+//
+// Symbolic links are followed. The ancestors are the directories being walked:
+// meeting one of them again means that a link leads back to it, so it is skipped.
+func walkDirectory(startPath string, tw *zip.Writer, basePath2 string, ctx context, ancestors []os.FileInfo) error {
 	basePath, err := filepath.Abs(basePath2)
 	if err != nil {
 		return err
@@ -210,42 +213,72 @@ func walkDirectory(startPath string, tw *zip.Writer, basePath2 string, ctx conte
 		return err
 	}
 	defer dir.Close()
+	self, err := dir.Stat()
+	if err != nil {
+		return err
+	}
+	if containsFile(ancestors, self) {
+		return nil
+	}
+	// The capacity is limited so that sibling directories never share the appended element.
+	ancestors = append(ancestors[:len(ancestors):len(ancestors)], self)
 	fis, err := dir.Readdir(0)
 	if err != nil {
 		return err
 	}
 	for _, fi := range fis {
 		curPath := filepath.ToSlash(filepath.Join(dirPath, fi.Name()))
-		if files.IsSamePath(curPath, ctx.zipPath) {
-			continue
-		}
-		if fi.IsDir() {
-			err = walkDirectory(curPath, tw, basePath, ctx)
-			if err != nil {
-				return err
-			}
-		} else {
-			baseName := ""
-			if ctx.createBaseDir {
-				baseName = filepath.Base(basePath)
-			}
-			internalPath := strings.Replace(curPath, basePath, baseName, 1)
-			internalPath = strings.TrimLeft(internalPath, "/")
-			if isExcluded(internalPath, ctx.exclusions) {
-				continue
-			}
-			err = addToZip(curPath, tw, fi, internalPath)
-			if err != nil {
-				return err
-			}
+		if err := addEntry(curPath, fi, tw, basePath, ctx, ancestors); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
+// addEntry adds to the zip a file, or the contents of a directory, following it if it is a symbolic link.
+func addEntry(curPath string, fi os.FileInfo, tw *zip.Writer, basePath string, ctx context, ancestors []os.FileInfo) error {
+	internalPath := internalPathOf(curPath, basePath, ctx)
+	if fi.Mode()&os.ModeSymlink != 0 {
+		if isExcluded(internalPath, ctx.exclusions) {
+			return nil
+		}
+		target, err := os.Stat(curPath)
+		if err != nil {
+			// broken link
+			return nil
+		}
+		fi = target
+	}
+	if fi.IsDir() {
+		return walkDirectory(curPath, tw, basePath, ctx, ancestors)
+	}
+	// Compared by identity because a link can lead to the zip being written.
+	if os.SameFile(fi, ctx.zipInfo) || isExcluded(internalPath, ctx.exclusions) {
+		return nil
+	}
+	return addToZip(curPath, tw, fi, internalPath)
+}
+
+func internalPathOf(curPath string, basePath string, ctx context) string {
+	baseName := ""
+	if ctx.createBaseDir {
+		baseName = filepath.Base(basePath)
+	}
+	return strings.TrimLeft(strings.Replace(curPath, basePath, baseName, 1), "/")
+}
+
+func containsFile(fis []os.FileInfo, fi os.FileInfo) bool {
+	for _, other := range fis {
+		if os.SameFile(other, fi) {
+			return true
+		}
+	}
+	return false
+}
+
 type context struct {
 	createBaseDir bool
-	zipPath       string
+	zipInfo       os.FileInfo
 	exclusions    []*regexp.Regexp
 }
 
@@ -254,17 +287,18 @@ type context struct {
 func CreateFlat(inputPath string, zipPath string) error {
 	ctx := context{
 		createBaseDir: false,
-		zipPath:       zipPath,
 	}
 	return createZip(inputPath, zipPath, ctx)
 }
 
 // Create build a zip containing inputPath.
 // If inputPath is a directory the zip will contain the directory
+//
+// Symbolic links are followed: the zip contains the files they lead to, even outside inputPath.
+// Broken links, and links leading back to a directory that contains them, are skipped.
 func Create(inputPath string, zipPath string) error {
 	ctx := context{
 		createBaseDir: true,
-		zipPath:       zipPath,
 	}
 	return createZip(inputPath, zipPath, ctx)
 }
@@ -279,7 +313,6 @@ func CreateExcluding(inputPath string, zipPath string, exclusions []string) erro
 	}
 	ctx := context{
 		createBaseDir: true,
-		zipPath:       zipPath,
 		exclusions:    compiled,
 	}
 	return createZip(inputPath, zipPath, ctx)
@@ -330,10 +363,14 @@ func createZip(inputPath string, zipPath string, ctx context) (err error) {
 	}
 	// Closing flushes data to disk: the zip is complete only if it succeeds.
 	defer closeKeepingError(fw, &err)
+	ctx.zipInfo, err = fw.Stat()
+	if err != nil {
+		return err
+	}
 	zw := zip.NewWriter(fw)
 	defer closeKeepingError(zw, &err)
 	if files.IsDir(inPath) {
-		err = walkDirectory(inPath, zw, inPath, ctx)
+		err = walkDirectory(inPath, zw, inPath, ctx, nil)
 		if err != nil {
 			return err
 		}
