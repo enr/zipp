@@ -173,3 +173,62 @@ specs:
             - "complete -o filenames -F _zipts zipts"
         stderr:
           is_empty: true
+  option-after-input:
+    command:
+      working_dir: ..
+      exe: bin/zipts
+      args:
+        - "test/data/01"
+        - "--print"
+        - "--out"
+        - "test/work"
+      ext:
+        windows: .exe
+    expectations:
+      status:
+        equals_to: 0
+      output:
+        stdout:
+          contains_all:
+            - "01-"
+        stderr:
+          is_empty: true
+  unknown-option:
+    command:
+      working_dir: ..
+      exe: bin/zipts
+      args:
+        - "--print"
+        - "--exclud"
+        - "x"
+        - "test/data/01"
+      ext:
+        windows: .exe
+    expectations:
+      status:
+        equals_to: 2
+      output:
+        stdout:
+          is_empty: true
+        stderr:
+          contains_all:
+            - "exclud"
+            - "--help"
+  two-inputs:
+    command:
+      working_dir: ..
+      exe: bin/zipts
+      args:
+        - "test/data/01"
+        - "test/data/library"
+      ext:
+        windows: .exe
+    expectations:
+      status:
+        equals_to: 2
+      output:
+        stdout:
+          is_empty: true
+        stderr:
+          contains_all:
+            - "test/data/library"

@@ -2,6 +2,9 @@ package zipext
 
 import (
 	"archive/zip"
+	"bytes"
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"io/ioutil"
@@ -11,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/enr/go-files/files"
 )
@@ -641,5 +645,139 @@ func createDir(path string, t *testing.T) {
 	err := os.MkdirAll(path, 0777)
 	if err != nil {
 		t.Error("error creating directory", path)
+	}
+}
+
+func TestCreateManyFiles(t *testing.T) {
+	project := filepath.Join(t.TempDir(), "project")
+	expected := map[string]string{}
+	for i := 0; i < 200; i++ {
+		content := strings.Repeat(fmt.Sprint(i), i*10)
+		if i%50 == 0 {
+			// more than what is compressed in memory
+			content = strings.Repeat(fmt.Sprintf("%07d\n", i), maxInMemory/4)
+		}
+		name := fmt.Sprintf("%d/%d.txt", i%7, i)
+		writeFile(t, filepath.Join(project, name), content)
+		expected["project/"+name] = content
+	}
+	added := 0
+	zipPath := filepath.Join(t.TempDir(), "out.zip")
+	if err := CreateWithOptions(project, zipPath, Options{Added: func(string) { added++ }}); err != nil {
+		t.Fatal(err)
+	}
+	if actual := zipContents(t, zipPath); !reflect.DeepEqual(actual, expected) {
+		t.Errorf("unexpected contents: %d entries, expected %d", len(actual), len(expected))
+	}
+	if added != len(expected) {
+		t.Errorf("expected %d entries added, got %d", len(expected), added)
+	}
+}
+
+func TestCreateDirectories(t *testing.T) {
+	project := filepath.Join(t.TempDir(), "project")
+	writeFile(t, filepath.Join(project, "a.txt"), "a")
+	writeFile(t, filepath.Join(project, "modules", "b.txt"), "b")
+	createDir(filepath.Join(project, "empty"), t)
+	zipPath := filepath.Join(t.TempDir(), "out.zip")
+	if err := CreateExcluding(project, zipPath, []string{"modules/"}); err != nil {
+		t.Fatal(err)
+	}
+	expected := map[string]string{"project/a.txt": "a", "project/empty/": ""}
+	if actual := zipContents(t, zipPath); !reflect.DeepEqual(actual, expected) {
+		t.Errorf("expected %v, got %v", expected, actual)
+	}
+}
+
+func TestCreateFailures(t *testing.T) {
+	project := filepath.Join(t.TempDir(), "project")
+	writeFile(t, filepath.Join(project, "a.txt"), "a")
+
+	existing := filepath.Join(t.TempDir(), "existing.zip")
+	writeFile(t, existing, "existing")
+	if err := CreateWithOptions(project, existing, Options{NoOverwrite: true}); !errors.Is(err, os.ErrExist) {
+		t.Errorf("expected fs.ErrExist, got %v", err)
+	}
+	if b, _ := os.ReadFile(existing); string(b) != "existing" {
+		t.Error("existing file changed")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	canceled := filepath.Join(t.TempDir(), "canceled.zip")
+	if err := CreateWithOptions(project, canceled, Options{Context: ctx}); !errors.Is(err, context.Canceled) {
+		t.Errorf("expected context.Canceled, got %v", err)
+	}
+	if files.Exists(canceled) {
+		t.Error("incomplete zip left")
+	}
+}
+
+// writeZip creates a zip with one stored entry, returning its bytes.
+func writeZip(t *testing.T, zipPath string, header *zip.FileHeader, content string) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	zw := zip.NewWriter(&b)
+	w, err := zw.CreateHeader(header)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(w, content); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, zipPath, b.String())
+	return b.Bytes()
+}
+
+func TestExtractCorruptedLeavesNoFile(t *testing.T) {
+	tmp := t.TempDir()
+	zipPath := filepath.Join(tmp, "a.zip")
+	good := writeZip(t, zipPath, &zip.FileHeader{Name: "a.txt"}, "CONTENT")
+	writeFile(t, zipPath, strings.Replace(string(good), "CONTENT", "CORRUPT", 1))
+	// a partial file would make the second call succeed
+	for i := 0; i < 2; i++ {
+		if err := Extract(zipPath, filepath.Join(tmp, "out")); !errors.Is(err, zip.ErrChecksum) {
+			t.Errorf("expected a checksum error, got %v", err)
+		}
+	}
+}
+
+func TestExtractRestoresMetadata(t *testing.T) {
+	tmp := t.TempDir()
+	project := filepath.Join(tmp, "project")
+	script := filepath.Join(project, "dir", "run.sh")
+	writeFile(t, script, "x")
+	createDir(filepath.Join(project, "readonly"), t)
+	date := time.Date(2020, 1, 2, 3, 4, 6, 0, time.UTC)
+	for path, mode := range map[string]os.FileMode{script: 0750, filepath.Join(project, "readonly"): 0555} {
+		if err := os.Chmod(path, mode); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, date, date); err != nil {
+			t.Fatal(err)
+		}
+	}
+	zipPath := filepath.Join(tmp, "a.zip")
+	if err := CreateFlat(project, zipPath); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(tmp, "out")
+	if err := Extract(zipPath, out+"/"); err != nil {
+		t.Fatal(err)
+	}
+	for name, mode := range map[string]os.FileMode{"dir/run.sh": 0750, "readonly": 0555} {
+		fi, err := os.Stat(filepath.Join(out, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !fi.ModTime().Equal(date) {
+			t.Errorf("%s: unexpected date %v", name, fi.ModTime())
+		}
+		if os.PathSeparator == '/' && fi.Mode().Perm() != mode {
+			t.Errorf("%s: unexpected permissions %v", name, fi.Mode())
+		}
 	}
 }

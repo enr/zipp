@@ -77,3 +77,57 @@ specs:
             - "complete -o filenames -F _zipls zipls"
         stderr:
           is_empty: true
+  names:
+    command:
+      working_dir: ..
+      exe: bin/zipls
+      args:
+        - "test/data/corporate.ear"
+        - "--names"
+      ext:
+        windows: .exe
+    expectations:
+      status:
+        equals_to: 0
+      output:
+        stdout:
+          contains_all:
+            - "webapp.war"
+        stderr:
+          is_empty: true
+  invalid-sort:
+    command:
+      working_dir: ..
+      exe: bin/zipls
+      args:
+        - "--sort"
+        - "siz"
+        - "test/data/corporate.ear"
+      ext:
+        windows: .exe
+    expectations:
+      status:
+        equals_to: 2
+      output:
+        stdout:
+          is_empty: true
+        stderr:
+          contains_all:
+            - "siz"
+  missing:
+    command:
+      working_dir: ..
+      exe: bin/zipls
+      args:
+        - "test/data/missing.zip"
+      ext:
+        windows: .exe
+    expectations:
+      status:
+        equals_to: 2
+      output:
+        stdout:
+          is_empty: true
+        stderr:
+          contains_all:
+            - "not found"
