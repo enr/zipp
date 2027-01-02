@@ -131,3 +131,23 @@ specs:
         stderr:
           contains_all:
             - "not found"
+  json:
+    command:
+      working_dir: ..
+      exe: bin/zipls
+      args:
+        - "--format"
+        - "json"
+        - "test/data/corporate.ear"
+      ext:
+        windows: .exe
+    expectations:
+      status:
+        equals_to: 0
+      output:
+        stdout:
+          contains_all:
+            - "webapp.war"
+            - "is_dir"
+        stderr:
+          is_empty: true

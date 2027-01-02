@@ -781,3 +781,17 @@ func TestExtractRestoresMetadata(t *testing.T) {
 		}
 	}
 }
+
+func TestCreateFollowingLinksReportsRepeated(t *testing.T) {
+	project := filepath.Join(t.TempDir(), "project")
+	writeFile(t, filepath.Join(project, "a", "a.txt"), "a")
+	symlink(t, "a", filepath.Join(project, "b"))
+	repeated := []string{}
+	options := Options{FollowSymlinks: true, Repeated: func(name string) { repeated = append(repeated, name) }}
+	if err := CreateWithOptions(project, filepath.Join(t.TempDir(), "out.zip"), options); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(repeated, []string{"project/b"}) {
+		t.Errorf("unexpected repeated directories %v", repeated)
+	}
+}

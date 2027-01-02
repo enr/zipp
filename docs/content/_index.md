@@ -122,6 +122,15 @@ Print only the names, one per line, for use in scripts:
 $ zipls --names dist/zipp-0.7.0-dev_linux_amd64.zip | grep readme
 ```
 
+Or print every detail as JSON, an array of objects, or as CSV, with a header:
+
+```bash
+$ zipls --format json app.zip | jq -r '.[] | select(.size > 1000000) | .name'
+$ zipls --format csv app.zip > app.csv
+```
+
+Both have the fields `name`, `type` (`file`, `dir` or `link`), `size` in bytes, `size_human`, `is_dir`, `modified` and, for links, `target`.
+
 Symbolic links are shown with their target, as `name -> target`. In the table, control characters in names are escaped.
 
 Available flags:
@@ -134,6 +143,7 @@ Available flags:
 | `-s, --size`    | Show file size |
 | `-t, --time`    | Show modification time |
 | `-n, --names`   | Print only the names, one per line, for use in scripts |
+| `-f, --format`  | Output format: `text` (default), `json`, `csv` |
 | `--sort`        | Sort order: `none` (default), `name`, `size`, `date` |
 | `-r, --reverse` | Reverse sort order |
 | `--completion` | Print the completion script for a shell: `bash`, `zsh` or `fish` |
@@ -166,7 +176,7 @@ To archive the files in place of the links, use `-L`:
 $ zipts -L .
 ```
 
-Use `-L` only on directories you trust: a link can lead anywhere, for example to `~/.ssh`, and those files would end up in the archive. With `-L`, broken links, and links leading back to a directory that contains them, are skipped. A directory reached through several links is archived once for each of them: when directories link to each other the archive can become much larger than the input.
+Use `-L` only on directories you trust: a link can lead anywhere, for example to `~/.ssh`, and those files would end up in the archive. With `-L`, broken links, and links leading back to a directory that contains them, are skipped. A directory reached through several links is archived once for each of them: when directories link to each other the archive can become much larger than the input, and `zipts` shows a warning.
 
 To leave a link out, exclude it: `-x 'path/to/link$'`.
 
