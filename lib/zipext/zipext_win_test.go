@@ -29,7 +29,7 @@ func TestCreateFlatWin(t *testing.T) {
 	// check which/how many files will be putted in the zip
 	testfiles := make([]string, 1)
 	filepath.Walk(contents, func(path string, info os.FileInfo, err error) error {
-		if info.Mode().IsRegular() {
+		if isFileOrLink(info) {
 			b = strings.Replace(filepath.FromSlash(path), contents, "", 1)
 			c := strings.TrimLeft(filepath.ToSlash(b), "/")
 			testfiles = append(testfiles, c)
