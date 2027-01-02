@@ -59,3 +59,21 @@ specs:
         stderr:
           contains_all:
             - 'I was expecting at least 1 argument: the path to zip.'
+  completion:
+    command:
+      working_dir: ..
+      exe: bin/zipls
+      args:
+        - "--completion"
+        - "bash"
+      ext:
+        windows: .exe
+    expectations:
+      status:
+        equals_to: 0
+      output:
+        stdout:
+          contains_all:
+            - "complete -o filenames -F _zipls zipls"
+        stderr:
+          is_empty: true

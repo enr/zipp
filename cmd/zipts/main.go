@@ -172,8 +172,15 @@ func main() {
 		cli.StringFlag{Name: "out, o", Usage: "output directory"},
 		cli.StringSliceFlag{Name: "exclude, x", Usage: "exclude files matching regular expression (repeatable)"},
 		cli.BoolFlag{Name: "follow-links, L", Usage: "archive the files symbolic links lead to, even outside the input directory, instead of the links"},
+		core.CompletionFlag,
 	}
-	app.Action = mainAction
+	app.Action = core.Completion{
+		Values: map[string]core.Suggestion{"out": core.SuggestDirectories},
+		Args:   core.SuggestFiles,
+	}.Action(func(c *cli.Context) error {
+		mainAction(c)
+		return nil
+	})
 	app.Run(os.Args)
 }
 

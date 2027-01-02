@@ -59,3 +59,21 @@ specs:
         stderr:
           contains_all:
             - 'Params file not found'
+  completion:
+    command:
+      working_dir: ..
+      exe: bin/zipw
+      args:
+        - "--completion"
+        - "bash"
+      ext:
+        windows: .exe
+    expectations:
+      status:
+        equals_to: 0
+      output:
+        stdout:
+          contains_all:
+            - "complete -o filenames -F _zipw zipw"
+        stderr:
+          is_empty: true

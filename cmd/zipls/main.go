@@ -184,9 +184,13 @@ func runApp(args []string) {
 		cli.BoolFlag{Name: "time, t", Usage: "show modification time"},
 		cli.StringFlag{Name: "sort", Value: "none", Usage: "sort order: none, name, size, date"},
 		cli.BoolFlag{Name: "reverse, r", Usage: "reverse sort order"},
+		core.CompletionFlag,
 	}
 
-	app.Action = mainAction
+	app.Action = core.Completion{
+		Values: map[string]core.Suggestion{"sort": core.SuggestWords("none", "name", "size", "date")},
+		Args:   core.SuggestArchives,
+	}.Action(mainAction)
 	app.Run(args)
 }
 
