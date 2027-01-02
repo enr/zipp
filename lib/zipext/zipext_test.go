@@ -3,6 +3,7 @@ package zipext
 import (
 	"archive/zip"
 	"fmt"
+	"io"
 	"io/ioutil"
 	"os"
 	"path/filepath"
@@ -160,7 +161,7 @@ func TestCreateWalkExtract(t *testing.T) {
 	// check which/how many files will be putted in the zip
 	testfiles := make([]string, 1)
 	filepath.Walk(contents, func(path string, info os.FileInfo, err error) error {
-		if info.Mode().IsRegular() {
+		if isFileOrLink(info) {
 			c := strings.TrimLeft(strings.Replace(filepath.ToSlash(path), testdataDir, "", 1), "/")
 			testfiles = append(testfiles, c)
 		}
@@ -207,7 +208,7 @@ func TestCreateWalkExtract(t *testing.T) {
 	// verify extracted files are the expected files
 	extractfiles := make([]string, 1)
 	filepath.Walk(extractPath, func(path string, info os.FileInfo, err error) error {
-		if info.Mode().IsRegular() {
+		if isFileOrLink(info) {
 			c := strings.TrimLeft(strings.Replace(filepath.ToSlash(path), filepath.ToSlash(extractPath), "", 1), "/")
 			extractfiles = append(extractfiles, c)
 		}
@@ -237,7 +238,7 @@ func TestCreateFlat(t *testing.T) {
 	// check which/how many files will be putted in the zip
 	testfiles := make([]string, 1)
 	filepath.Walk(contents, func(path string, info os.FileInfo, err error) error {
-		if info.Mode().IsRegular() {
+		if isFileOrLink(info) {
 			c := strings.TrimLeft(strings.Replace(filepath.ToSlash(path), contents, "", 1), "/")
 			testfiles = append(testfiles, c)
 		}
@@ -434,6 +435,196 @@ func TestCreateWriteError(t *testing.T) {
 	}
 	if err := Create("testdata/files", full); err == nil {
 		t.Error("expected an error creating a zip on a full disk, got nil")
+	}
+}
+
+// symlink creates a link, skipping the test where that is not permitted, as on some Windows systems.
+func symlink(t *testing.T, target string, link string) {
+	t.Helper()
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("cannot create symbolic links: %v", err)
+	}
+}
+
+func writeFile(t *testing.T, path string, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// isFileOrLink reports whether an archive is expected to have an entry for the file.
+func isFileOrLink(info os.FileInfo) bool {
+	return info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0
+}
+
+// zipContents maps the name of each entry to its content, or to "-> " and the target for links.
+func zipContents(t *testing.T, zipPath string) map[string]string {
+	t.Helper()
+	contents := map[string]string{}
+	err := Walk(zipPath, func(f *zip.File, err error) error {
+		if err != nil {
+			return err
+		}
+		r, err := f.Open()
+		if err != nil {
+			return err
+		}
+		defer r.Close()
+		b, err := io.ReadAll(r)
+		if _, found := contents[f.Name]; found {
+			t.Errorf("duplicate entry %s", f.Name)
+		}
+		contents[f.Name] = string(b)
+		if f.Mode()&os.ModeSymlink != 0 {
+			contents[f.Name] = "-> " + string(b)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return contents
+}
+
+// linksProject creates, in a directory also containing "outside/b.txt", a project with links of every kind.
+func linksProject(t *testing.T) string {
+	root := t.TempDir()
+	project := filepath.Join(root, "project")
+	writeFile(t, filepath.Join(project, "src", "a.txt"), "a")
+	writeFile(t, filepath.Join(root, "outside", "b.txt"), "b")
+	symlink(t, "src", filepath.Join(project, "dirlink"))
+	symlink(t, filepath.Join("src", "a.txt"), filepath.Join(project, "filelink"))
+	symlink(t, filepath.Join("..", "outside"), filepath.Join(project, "outlink"))
+	symlink(t, "missing", filepath.Join(project, "broken"))
+	return project
+}
+
+func TestCreateSymlinks(t *testing.T) {
+	project := linksProject(t)
+	tests := []struct {
+		name     string
+		create   func(zipPath string) error
+		expected map[string]string
+	}{
+		{"Create", func(z string) error { return Create(project, z) }, map[string]string{
+			"project/src/a.txt": "a", "project/dirlink": "-> src", "project/filelink": "-> src/a.txt",
+			"project/outlink": "-> ../outside", "project/broken": "-> missing"}},
+		{"CreateFlat", func(z string) error { return CreateFlat(project, z) }, map[string]string{
+			"src/a.txt": "a", "dirlink": "-> src", "filelink": "-> src/a.txt",
+			"outlink": "-> ../outside", "broken": "-> missing"}},
+		{"CreateExcluding", func(z string) error { return CreateExcluding(project, z, []string{"link$"}) }, map[string]string{
+			"project/src/a.txt": "a", "project/broken": "-> missing"}},
+		{"follow", func(z string) error { return CreateWithOptions(project, z, Options{FollowSymlinks: true}) }, map[string]string{
+			"project/src/a.txt": "a", "project/dirlink/a.txt": "a", "project/filelink": "a", "project/outlink/b.txt": "b"}},
+		{"follow excluding", func(z string) error {
+			return CreateWithOptions(project, z, Options{Flat: true, FollowSymlinks: true, Exclusions: []string{"outlink$"}})
+		}, map[string]string{"src/a.txt": "a", "dirlink/a.txt": "a", "filelink": "a"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			zipPath := filepath.Join(t.TempDir(), "out.zip")
+			if err := tt.create(zipPath); err != nil {
+				t.Fatal(err)
+			}
+			if actual := zipContents(t, zipPath); !reflect.DeepEqual(actual, tt.expected) {
+				t.Errorf("expected %v, got %v", tt.expected, actual)
+			}
+		})
+	}
+}
+
+func TestCreateFollowingSymlinkCycles(t *testing.T) {
+	root := t.TempDir()
+	project := filepath.Join(root, "project")
+	writeFile(t, filepath.Join(project, "src", "a.txt"), "a")
+	symlink(t, "..", filepath.Join(project, "src", "up"))
+	symlink(t, "self", filepath.Join(project, "self"))
+	// leads to the parent of the project, where the zip is being written
+	symlink(t, "..", filepath.Join(project, "parent"))
+
+	zipPath := filepath.Join(root, "out.zip")
+	if err := CreateWithOptions(project, zipPath, Options{FollowSymlinks: true}); err != nil {
+		t.Fatal(err)
+	}
+	expected := map[string]string{"project/src/a.txt": "a"}
+	if actual := zipContents(t, zipPath); !reflect.DeepEqual(actual, expected) {
+		t.Errorf("expected %v, got %v", expected, actual)
+	}
+}
+
+func TestExtractSymlinks(t *testing.T) {
+	project := linksProject(t)
+	tmp := t.TempDir()
+	first := filepath.Join(tmp, "first.zip")
+	second := filepath.Join(tmp, "second.zip")
+	extracted := filepath.Join(tmp, "extracted")
+	if err := CreateFlat(project, first); err != nil {
+		t.Fatal(err)
+	}
+	// what already exists is kept, so extracting again is not an error
+	for i := 0; i < 2; i++ {
+		if err := Extract(first, extracted); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := CreateFlat(extracted, second); err != nil {
+		t.Fatal(err)
+	}
+	expected, actual := zipContents(t, first), zipContents(t, second)
+	if !reflect.DeepEqual(actual, expected) {
+		t.Errorf("expected %v, got %v", expected, actual)
+	}
+}
+
+func TestExtractDoesNotWriteThroughSymlinks(t *testing.T) {
+	tmp := t.TempDir()
+	outside := filepath.Join(tmp, "outside")
+	createDir(outside, t)
+	symlink(t, outside, filepath.Join(tmp, "probe"))
+
+	zipPath := filepath.Join(tmp, "hostile.zip")
+	zf, err := os.Create(zipPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(zf)
+	link := &zip.FileHeader{Name: "dir"}
+	link.SetMode(os.ModeSymlink | 0777)
+	for _, entry := range []struct {
+		header  *zip.FileHeader
+		content string
+	}{
+		{link, outside},
+		{&zip.FileHeader{Name: "dir/evil.txt"}, "evil"},
+	} {
+		w, err := zw.CreateHeader(entry.header)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(w, entry.content); err != nil {
+			t.Fatal(err)
+		}
+	}
+	zw.Close()
+	zf.Close()
+
+	clean := filepath.Join(tmp, "clean")
+	if err := Extract(zipPath, clean); err != nil {
+		t.Errorf("unexpected error: %v", err)
+	}
+	// the link is already there, for example from another archive
+	prepared := filepath.Join(tmp, "prepared")
+	createDir(prepared, t)
+	symlink(t, outside, filepath.Join(prepared, "dir"))
+	if err := Extract(zipPath, prepared); err == nil {
+		t.Error("expected an error writing through a link, got nil")
+	}
+	if files.Exists(filepath.Join(outside, "evil.txt")) {
+		t.Error("file written outside the destination directory")
 	}
 }
 

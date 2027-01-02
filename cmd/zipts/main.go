@@ -33,8 +33,10 @@ type runConfig struct {
 	Noop      bool
 	OutputDir string
 	Exclude   []string
-	Verbose   bool
-	Quiet     bool
+	// FollowLinks archives the files symbolic links lead to, in place of the links.
+	FollowLinks bool
+	Verbose     bool
+	Quiet       bool
 	// Print writes only the archive path to Stdout, for use in scripts.
 	Print  bool
 	Stdout io.Writer
@@ -74,14 +76,15 @@ func mainAction(c *cli.Context) {
 		}
 	}
 	runConfig := runConfig{
-		Args:      c.Args(),
-		Noop:      c.Bool("noop"),
-		OutputDir: c.String("out"),
-		Exclude:   c.StringSlice("exclude"),
-		Verbose:   c.Bool("verbose"),
-		Quiet:     c.Bool("quiet"),
-		Print:     printPath,
-		Stdout:    os.Stdout,
+		Args:        c.Args(),
+		Noop:        c.Bool("noop"),
+		OutputDir:   c.String("out"),
+		Exclude:     c.StringSlice("exclude"),
+		FollowLinks: c.Bool("follow-links"),
+		Verbose:     c.Bool("verbose"),
+		Quiet:       c.Bool("quiet"),
+		Print:       printPath,
+		Stdout:      os.Stdout,
 	}
 	os.Exit(run(runConfig, showHelp))
 }
@@ -103,7 +106,6 @@ func run(c runConfig, showHelp func()) int {
 		}
 	}
 	outputDirectory := c.OutputDir
-	exclusions := c.Exclude
 	suffix := core.Timestamp()
 	targetFilePath, err := resolveOutputPath(inputDirPath, suffix, outputDirectory)
 	if noop && !c.Print {
@@ -128,7 +130,10 @@ func run(c runConfig, showHelp func()) int {
 		stopSpinner = core.StartSpinner(fmt.Sprintf("Compressing %s ...", filepath.Base(inputDirPath)))
 	}
 
-	err = zipext.CreateExcluding(inputDirPath, targetFilePath, exclusions)
+	err = zipext.CreateWithOptions(inputDirPath, targetFilePath, zipext.Options{
+		Exclusions:     c.Exclude,
+		FollowSymlinks: c.FollowLinks,
+	})
 	stopSpinner()
 
 	if err != nil {
@@ -166,6 +171,7 @@ func main() {
 		cli.BoolFlag{Name: "print, p", Usage: "print only the absolute path of the archive to stdout, for use in scripts"},
 		cli.StringFlag{Name: "out, o", Usage: "output directory"},
 		cli.StringSliceFlag{Name: "exclude, x", Usage: "exclude files matching regular expression (repeatable)"},
+		cli.BoolFlag{Name: "follow-links, L", Usage: "archive the files symbolic links lead to, even outside the input directory, instead of the links"},
 	}
 	app.Action = mainAction
 	app.Run(os.Args)

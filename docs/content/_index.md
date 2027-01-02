@@ -40,6 +40,8 @@ Parameters can also be passed via a YAML file:
 $ zipw -p zipw.yml
 ```
 
+Symbolic links in the archive are preserved. `zipw` does not write through them: if the inner path crosses a link, it reports an error.
+
 If neither `-f` nor `-p` is provided, `zipw` enters interactive mode and prompts for the parameters.
 
 Preview what would happen without modifying any file:
@@ -131,6 +133,18 @@ $ zipts -x '\.git/' -x '\.log$' .
 
 Exclusions are regular expressions, not shell patterns such as `*.log`: if one is not valid, `zipts` reports an error and does not create the archive.
 
+Symbolic links inside the directory are stored as links: the files they lead to are not added to the archive, so a link leading outside the directory does not work on another computer.
+
+To archive the files in place of the links, use `-L`:
+
+```bash
+$ zipts -L .
+```
+
+Use `-L` only on directories you trust: a link can lead anywhere, for example to `~/.ssh`, and those files would end up in the archive. With `-L`, broken links, and links leading back to a directory that contains them, are skipped.
+
+To leave a link out, exclude it: `-x 'path/to/link$'`.
+
 Write the archive to a specific output directory:
 
 ```bash
@@ -159,6 +173,7 @@ Available flags:
 | Flag | Description |
 |------|-------------|
 | `-x, --exclude` | Exclude files matching regular expression (repeatable) |
+| `-L, --follow-links` | Archive the files symbolic links lead to, even outside the input directory, instead of the links |
 | `-o, --out`     | Output directory (defaults to parent of input path) |
 | `-N, --noop`    | Print output path without creating the archive |
 | `-p, --print`   | Print only the absolute path of the archive to stdout, for use in scripts |

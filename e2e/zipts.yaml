@@ -137,3 +137,21 @@ specs:
         stderr:
           contains_all:
             - "*.log"
+  follow-links:
+    command:
+      working_dir: ..
+      exe: bin/zipts
+      args:
+        - "--follow-links"
+        - "--out"
+        - "test/work"
+        - "test/data/01"
+      ext:
+        windows: .exe
+    expectations:
+      status:
+        equals_to: 0
+      output:
+        stdout:
+          contains_all:
+            - Completed
