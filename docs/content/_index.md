@@ -180,6 +180,14 @@ Use `-L` only on directories you trust: a link can lead anywhere, for example to
 
 To leave a link out, exclude it: `-x 'path/to/link$'`.
 
+To archive only the files tracked by Git, leaving out `.git`, ignored files and anything else, use `-g`:
+
+```bash
+$ zipts -g .
+```
+
+It requires the `git` command, and works also on a directory inside a repository. The files are those on disk, including changes not committed yet; for the last commit, use `git archive`. New files are left out until you run `git add`: `zipts` warns about them, and `-V` lists them. Files of submodules are included, if downloaded. The other options still apply: `-x` leaves out some of the tracked files and, with `-L`, a tracked link to a directory adds everything in it, tracked or not. Outside a repository, `zipts` reports an error and does not create the archive.
+
 Write the archive to a specific output directory:
 
 ```bash
@@ -215,6 +223,7 @@ Available flags:
 |------|-------------|
 | `-x, --exclude` | Exclude files matching regular expression (repeatable) |
 | `-L, --follow-links` | Archive the files symbolic links lead to, even outside the input directory, instead of the links |
+| `-g, --git-tracked` | Archive only the files tracked by Git, as they are on disk |
 | `-o, --out`     | Output directory (defaults to the current one, or to its parent if the input is the current one) |
 | `-N, --noop`    | Print output path without creating the archive |
 | `-p, --print`   | Print only the absolute path of the archive to stdout, for use in scripts |

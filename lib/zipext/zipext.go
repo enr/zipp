@@ -399,6 +399,83 @@ func (w *walker) walk(dirPath string, ancestors []os.FileInfo) error {
 	return nil
 }
 
+// listedDirectory is a directory containing some of the files in Options.Files.
+type listedDirectory struct {
+	// ancestors are the directory itself and those containing it, starting from the input.
+	ancestors []os.FileInfo
+	excluded  bool
+	// problem is why the files in the directory can not be added, if not empty.
+	problem string
+}
+
+// addListed adds only the given files, without reading the directories containing them.
+func (w *walker) addListed(names []string) error {
+	directories := map[string]listedDirectory{}
+	for _, name := range names {
+		if !filepath.IsLocal(filepath.FromSlash(name)) {
+			return fmt.Errorf("illegal path in the files to add: %q", name)
+		}
+		name = path.Clean(name)
+		dir := w.listedDirectory(path.Dir(name), directories)
+		if dir.excluded {
+			continue
+		}
+		curPath := path.Join(w.basePath, name)
+		internalPath := w.internalPathOf(curPath)
+		if dir.problem != "" {
+			w.skip(internalPath, dir.problem)
+			continue
+		}
+		fi, err := os.Lstat(curPath)
+		if errors.Is(err, os.ErrNotExist) {
+			w.skip(internalPath, "not found")
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if fi.IsDir() {
+			w.skip(internalPath, "is a directory")
+			continue
+		}
+		if err := w.visit(curPath, fi, dir.ancestors); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// listedDirectory checks a directory and those containing it, up to the input. Results are kept in known.
+func (w *walker) listedDirectory(name string, known map[string]listedDirectory) listedDirectory {
+	if dir, ok := known[name]; ok {
+		return dir
+	}
+	dir := listedDirectory{}
+	// The input can be a link, the others can not: it could lead outside of the input.
+	stat := os.Stat
+	if name != "." {
+		dir = w.listedDirectory(path.Dir(name), known)
+		stat = os.Lstat
+	}
+	if !dir.excluded && dir.problem == "" {
+		curPath := path.Join(w.basePath, name)
+		internalPath := w.internalPathOf(curPath)
+		fi, err := stat(curPath)
+		switch {
+		case internalPath != "" && isExcluded(internalPath+"/", w.exclusions):
+			dir.excluded = true
+		case err == nil && fi.Mode()&os.ModeSymlink != 0:
+			dir.problem = "inside a symbolic link"
+		case err != nil || !fi.IsDir():
+			dir.problem = "not found"
+		default:
+			dir.ancestors = append(dir.ancestors[:len(dir.ancestors):len(dir.ancestors)], fi)
+		}
+	}
+	known[name] = dir
+	return dir
+}
+
 // checkRepeated notices directories reached more than once, which is possible only following links.
 func (w *walker) checkRepeated(dirPath string, internalPath string) {
 	if !w.options.FollowSymlinks || w.options.Repeated == nil {
@@ -486,6 +563,10 @@ type Options struct {
 	// A directory reached through several links is added once for each of them: when directories
 	// link to each other the zip can become much larger than the input.
 	FollowSymlinks bool
+	// Files, if not nil, are the only files added: slash separated paths relative to the input, which must be a directory.
+	// Exclusions still apply. Files that do not exist, directories, and files reached through a symbolic link
+	// to a directory are skipped. With FollowSymlinks, a listed link to a directory adds all its contents.
+	Files []string
 	// NoOverwrite returns an error matching fs.ErrExist if the zip already exists, instead of replacing it.
 	NoOverwrite bool
 	// Context stops the creation when canceled. Nil means that it can not be stopped.
@@ -493,7 +574,8 @@ type Options struct {
 	// Added, if set, is called with the path in the zip of every entry.
 	Added func(name string)
 	// Skipped, if set, is called for every file left out for a reason other than Exclusions:
-	// pipes, sockets and devices and, following links, those that are broken or form a cycle.
+	// pipes, sockets and devices, those in Files that can not be added and, following links,
+	// those that are broken or form a cycle.
 	Skipped func(name string, reason string)
 	// Repeated, if set, is called following links with the path in the zip of every directory
 	// already added with another path, before adding its contents again.
@@ -625,6 +707,9 @@ func createOutput(zipPath string, noOverwrite bool) (*os.File, bool, error) {
 
 func (w *walker) addInput(inPath string, fi os.FileInfo) error {
 	if !fi.IsDir() {
+		if w.options.Files != nil {
+			return fmt.Errorf("%s is not a directory: it can not contain the files to add", inPath)
+		}
 		return w.addFile(inPath, fi, filepath.Base(inPath))
 	}
 	absPath, err := filepath.Abs(inPath)
@@ -634,6 +719,9 @@ func (w *walker) addInput(inPath string, fi os.FileInfo) error {
 	w.basePath = filepath.ToSlash(absPath)
 	if !w.options.Flat {
 		w.baseName = baseNameOf(absPath)
+	}
+	if w.options.Files != nil {
+		return w.addListed(w.options.Files)
 	}
 	return w.walk(w.basePath, nil)
 }

@@ -43,6 +43,8 @@ type runConfig struct {
 	Exclude   []string
 	// FollowLinks archives the files symbolic links lead to, in place of the links.
 	FollowLinks bool
+	// GitTracked archives only the files tracked by Git.
+	GitTracked bool
 	// Print writes only the archive path to Stdout, for use in scripts.
 	Print  bool
 	Stdout io.Writer
@@ -87,6 +89,7 @@ func mainAction(c *cli.Context) error {
 		OutputDir:   c.String("out"),
 		Exclude:     c.StringSlice("exclude"),
 		FollowLinks: c.Bool("follow-links"),
+		GitTracked:  c.Bool("git-tracked"),
 		Print:       printPath,
 		Stdout:      os.Stdout,
 	}
@@ -112,6 +115,9 @@ func run(ctx context.Context, c runConfig) int {
 		}
 	}
 	targetFilePath, err := resolveOutputPath(inputDirPath, core.Timestamp(), c.OutputDir)
+	if err == nil {
+		warnOutputInside(c, inputDirPath, targetFilePath)
+	}
 	if c.Noop && !c.Print {
 		if err != nil {
 			ui.Errorf("Calling zipts in this way you have an error: %v", err)
@@ -130,10 +136,13 @@ func run(ctx context.Context, c runConfig) int {
 	if c.Noop {
 		return printArchivePath(c.Stdout, targetFilePath)
 	}
-	targetFilePath, entries, err := createArchive(ctx, c, inputDirPath, targetFilePath)
+	filesToAdd, code := selectFiles(ctx, c, inputDirPath)
+	if code != 0 {
+		return code
+	}
+	targetFilePath, entries, err := createArchive(ctx, c, inputDirPath, targetFilePath, filesToAdd)
 	if ctx.Err() != nil && err != nil {
-		ui.Error("Interrupted, no archive created")
-		return core.ExitInterrupted
+		return interrupted()
 	}
 	if err != nil {
 		ui.Errorf("Error creating %s : %v", targetFilePath, err)
@@ -150,14 +159,37 @@ func run(ctx context.Context, c runConfig) int {
 	return 0
 }
 
-// createArchive returns the path of the archive, which has a suffix if there is already one with the same
+// selectFiles returns the files to archive, nil for all of them, or a non-zero exit code.
+func selectFiles(ctx context.Context, c runConfig, inputPath string) ([]string, int) {
+	if !c.GitTracked {
+		return nil, 0
+	}
+	tracked, err := trackedFiles(ctx, inputPath)
+	if ctx.Err() != nil {
+		return nil, interrupted()
+	}
+	if err != nil {
+		ui.Errorf("Error listing the files tracked by Git in %s : %v", inputPath, err)
+		ui.Hint(core.Hint("git_tracked"))
+		return nil, 2
+	}
+	return tracked, 0
+}
+
+func interrupted() int {
+	ui.Error("Interrupted, no archive created")
+	return core.ExitInterrupted
+}
+
+// createArchive archives the given files, or all of them if nil. It returns the path of the archive, which has a suffix if there is already one with the same
 // timestamp, and the number of its entries.
-func createArchive(ctx context.Context, c runConfig, inputPath string, outputPath string) (string, int, error) {
+func createArchive(ctx context.Context, c runConfig, inputPath string, outputPath string, files []string) (string, int, error) {
 	entries, repeated := 0, 0
 	skipped := []string{}
 	options := zipext.Options{
 		Exclusions:     c.Exclude,
 		FollowSymlinks: c.FollowLinks,
+		Files:          files,
 		NoOverwrite:    true,
 		Context:        ctx,
 		Added: func(name string) {
@@ -237,6 +269,7 @@ func main() {
 		cli.StringFlag{Name: "out, o", Usage: "output directory (defaults to the current one, or to the one containing the input if the input is the current one)"},
 		cli.StringSliceFlag{Name: "exclude, x", Usage: "exclude files matching regular expression (repeatable)"},
 		cli.BoolFlag{Name: "follow-links, L", Usage: "archive the files symbolic links lead to, even outside the input directory, instead of the links"},
+		cli.BoolFlag{Name: "git-tracked, g", Usage: "archive only the files tracked by Git, as they are on disk"},
 		core.CompletionFlag,
 	}
 	app.Action = core.Completion{
@@ -286,8 +319,6 @@ func resolveOutputPath(inputPathArg, timestamp, outputDirectoryArg string) (stri
 		if explicit {
 			ui.Warnf("the output directory is the one to zip: the archive goes next to it, in %s", outputDirectory)
 		}
-	} else if isInside(outputDirectory, inputPath) {
-		ui.Warnf("the output directory is inside the one to zip: the archives already there are added too, unless excluded with -x")
 	}
 	baseName := filepath.Base(inputPath)
 	if baseName == string(os.PathSeparator) {
@@ -296,6 +327,13 @@ func resolveOutputPath(inputPathArg, timestamp, outputDirectoryArg string) (stri
 	targetFilePath := filepath.Join(outputDirectory, baseName+"-"+timestamp+".zip")
 	ui.Confidentialf("Resolved output path: %s", targetFilePath)
 	return targetFilePath, nil
+}
+
+// warnOutputInside warns that the archives in the output directory are going to be archived.
+func warnOutputInside(c runConfig, inputPath string, outputPath string) {
+	if !c.GitTracked && isInside(filepath.Dir(outputPath), inputPath) {
+		ui.Warnf("the output directory is inside the one to zip: the archives already there are added too, unless excluded with -x")
+	}
 }
 
 func isInside(dir string, parent string) bool {

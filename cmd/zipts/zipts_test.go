@@ -135,11 +135,11 @@ func project(t *testing.T, file string) string {
 
 func TestCreateArchiveDoesNotOverwrite(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "project-20270102030405.zip")
-	first, _, err := createArchive(context.Background(), runConfig{}, project(t, "a.txt"), out)
+	first, _, err := createArchive(context.Background(), runConfig{}, project(t, "a.txt"), out, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, _, err := createArchive(context.Background(), runConfig{}, project(t, "b.txt"), out)
+	second, _, err := createArchive(context.Background(), runConfig{}, project(t, "b.txt"), out, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
