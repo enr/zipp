@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/ioutil"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -779,5 +780,66 @@ func TestExtractRestoresMetadata(t *testing.T) {
 		if os.PathSeparator == '/' && fi.Mode().Perm() != mode {
 			t.Errorf("%s: unexpected permissions %v", name, fi.Mode())
 		}
+	}
+}
+
+func TestCreateListedFiles(t *testing.T) {
+	project := filepath.Join(t.TempDir(), "project")
+	outside := t.TempDir()
+	writeFile(t, filepath.Join(outside, "secret"), "secret")
+	for _, name := range []string{"a", "b", "sub/c", "sub/d", "skip/e", "dir/f"} {
+		writeFile(t, filepath.Join(project, name), name)
+	}
+	symlink(t, outside, filepath.Join(project, "out"))
+	symlink(t, "dir", filepath.Join(project, "dirlink"))
+	symlink(t, "..", filepath.Join(project, "sub", "loop"))
+	listed := []string{"a", "sub/c", "skip/e", "dir", "missing", "a/x", "out/secret", "dirlink"}
+	create := func(options Options) (map[string]string, map[string]string, error) {
+		skipped := map[string]string{}
+		options.Skipped = func(name string, reason string) { skipped[name] = reason }
+		zipPath := filepath.Join(t.TempDir(), "test.zip")
+		if err := CreateWithOptions(project, zipPath, options); err != nil {
+			return nil, nil, err
+		}
+		return zipContents(t, zipPath), skipped, nil
+	}
+
+	contents, skipped, err := create(Options{Files: listed, Exclusions: []string{"/skip/$"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := map[string]string{"project/a": "a", "project/sub/c": "sub/c", "project/dirlink": "-> dir"}
+	if !maps.Equal(contents, expected) {
+		t.Errorf("got %v, expected %v", contents, expected)
+	}
+	expected = map[string]string{
+		"project/dir":        "is a directory",
+		"project/missing":    "not found",
+		"project/a/x":        "not found",
+		"project/out/secret": "inside a symbolic link",
+	}
+	if !maps.Equal(skipped, expected) {
+		t.Errorf("got skipped %v, expected %v", skipped, expected)
+	}
+
+	contents, skipped, err = create(Options{Files: []string{"dirlink", "out/secret", "sub/loop"}, FollowSymlinks: true, Flat: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if expected := map[string]string{"dirlink/f": "dir/f"}; !maps.Equal(contents, expected) {
+		t.Errorf("got %v, expected %v", contents, expected)
+	}
+	if skipped["out/secret"] == "" || skipped["sub/loop"] == "" {
+		t.Errorf("unexpected skipped files %v", skipped)
+	}
+
+	if contents, _, err = create(Options{Files: []string{}}); err != nil || len(contents) != 0 {
+		t.Errorf("got %v and error %v, expected an empty zip", contents, err)
+	}
+	if _, _, err = create(Options{Files: []string{"../other"}}); err == nil {
+		t.Error("expected an error for a path outside of the input")
+	}
+	if err = CreateWithOptions(filepath.Join(project, "a"), filepath.Join(t.TempDir(), "a.zip"), Options{Files: []string{"a"}}); err == nil {
+		t.Error("expected an error for an input that is not a directory")
 	}
 }

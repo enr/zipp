@@ -155,6 +155,25 @@ specs:
         stdout:
           contains_all:
             - Completed
+  git-tracked:
+    command:
+      working_dir: ..
+      exe: bin/zipts
+      args:
+        - "--git-tracked"
+        - "--out"
+        - "test/work"
+        - "test/data/01"
+      ext:
+        windows: .exe
+    expectations:
+      status:
+        equals_to: 0
+      output:
+        stdout:
+          contains_all:
+            - Completed
+            - 2 entries
   completion:
     command:
       working_dir: ..

@@ -11,6 +11,7 @@ var hints = map[string]string{
 	"output_dir_not_found": "create the directory first with 'mkdir -p <path>'",
 	"output_not_writable":  "choose another directory with '--out <path>'",
 	"nested_zip_not_found": "check the nesting path with 'zipls <outer.zip>'",
+	"git_tracked":          "to archive every file, run the command without '--git-tracked'",
 	"params_file_missing":  "create a zipw.yml file or pass params via -f, -z and -i flags",
 }
 
