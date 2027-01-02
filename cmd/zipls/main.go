@@ -3,6 +3,8 @@ package main
 import (
 	"archive/zip"
 	"bufio"
+	"encoding/csv"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -49,6 +51,8 @@ type entryInfo struct {
 	target string
 }
 
+var formats = []string{"text", "json", "csv"}
+
 var sortOrders = []string{"none", "name", "size", "date"}
 
 func main() {
@@ -65,6 +69,13 @@ func mainAction(c *cli.Context) error {
 	}
 	if by := c.String("sort"); !slices.Contains(sortOrders, by) {
 		return core.UsageError("invalid sort order %q, expected one of: %s", by, strings.Join(sortOrders, ", "))
+	}
+	format := c.String("format")
+	if !slices.Contains(formats, format) {
+		return core.UsageError("invalid format %q, expected one of: %s", format, strings.Join(formats, ", "))
+	}
+	if c.Bool("names") && format != "text" {
+		return core.UsageError("names and format can not be used together")
 	}
 	grepColor = c.String("grep")
 
@@ -98,11 +109,31 @@ func mainAction(c *cli.Context) error {
 
 	sortEntries(entries, c.String("sort"), c.Bool("reverse"))
 	if c.Bool("names") {
-		printNames(entries)
-		return nil
+		format = "names"
 	}
-	printTable(entries, c.Bool("size"), c.Bool("time"))
+	if err := printEntries(entries, format, c.Bool("size"), c.Bool("time")); err != nil {
+		return exitError(1, "", "error writing the output: %v", err)
+	}
 	return nil
+}
+
+func printEntries(entries []entryInfo, format string, showSize, showTime bool) error {
+	out := bufio.NewWriter(stdout)
+	switch format {
+	case "names":
+		printNames(out, entries)
+	case "json":
+		if err := printJSON(out, entries); err != nil {
+			return err
+		}
+	case "csv":
+		if err := printCSV(out, entries); err != nil {
+			return err
+		}
+	default:
+		printTable(out, entries, showSize, showTime)
+	}
+	return out.Flush()
 }
 
 func exitError(code int, hint string, format string, args ...interface{}) error {
@@ -134,9 +165,7 @@ func sortEntries(entries []entryInfo, by string, reverse bool) {
 }
 
 // printNames writes only the names, for other programs to read: they are altered only to protect a terminal.
-func printNames(entries []entryInfo) {
-	out := bufio.NewWriter(stdout)
-	defer out.Flush()
+func printNames(out io.Writer, entries []entryInfo) {
 	toTerminal := isatty.IsTerminal(stdout.Fd()) || isatty.IsCygwinTerminal(stdout.Fd())
 	for _, e := range entries {
 		name := e.name
@@ -147,12 +176,58 @@ func printNames(entries []entryInfo) {
 	}
 }
 
-func printTable(entries []entryInfo, showSize, showTime bool) {
+// entryRecord is an entry in the formats for other programs.
+type entryRecord struct {
+	Name      string `json:"name"`
+	Type      string `json:"type"`
+	Size      uint64 `json:"size"`
+	SizeHuman string `json:"size_human"`
+	IsDir     bool   `json:"is_dir"`
+	Modified  string `json:"modified"`
+	Target    string `json:"target,omitempty"`
+}
+
+func recordOf(e entryInfo) entryRecord {
+	r := entryRecord{
+		Name:      e.name,
+		Type:      e.kind,
+		Size:      e.size,
+		SizeHuman: core.HumanSize(e.size),
+		IsDir:     e.kind == "dir",
+		Target:    e.target,
+	}
+	if !e.modified.IsZero() {
+		r.Modified = e.modified.Format(time.RFC3339)
+	}
+	return r
+}
+
+func printJSON(out io.Writer, entries []entryInfo) error {
+	records := make([]entryRecord, len(entries))
+	for i, e := range entries {
+		records[i] = recordOf(e)
+	}
+	encoder := json.NewEncoder(out)
+	encoder.SetEscapeHTML(false)
+	encoder.SetIndent("", "  ")
+	return encoder.Encode(records)
+}
+
+func printCSV(out io.Writer, entries []entryInfo) error {
+	w := csv.NewWriter(out)
+	w.Write([]string{"name", "type", "size", "size_human", "is_dir", "modified", "target"})
+	for _, e := range entries {
+		r := recordOf(e)
+		w.Write([]string{r.Name, r.Type, strconv.FormatUint(r.Size, 10), r.SizeHuman, strconv.FormatBool(r.IsDir), r.Modified, r.Target})
+	}
+	w.Flush()
+	return w.Error()
+}
+
+func printTable(out io.Writer, entries []entryInfo, showSize, showTime bool) {
 	if len(entries) == 0 {
 		return
 	}
-	out := bufio.NewWriter(stdout)
-	defer out.Flush()
 
 	labels := make([]string, len(entries))
 	nameWidth := len("NAME")
@@ -224,14 +299,18 @@ func runApp(args []string) {
 		cli.BoolFlag{Name: "size, s", Usage: "show file size"},
 		cli.BoolFlag{Name: "time, t", Usage: "show modification time"},
 		cli.BoolFlag{Name: "names, n", Usage: "print only the names, one per line, for use in scripts"},
+		cli.StringFlag{Name: "format, f", Value: "text", Usage: "output format: text, json, csv"},
 		cli.StringFlag{Name: "sort", Value: "none", Usage: "sort order: none, name, size, date"},
 		cli.BoolFlag{Name: "reverse, r", Usage: "reverse sort order"},
 		core.CompletionFlag,
 	}
 
 	app.Action = core.Completion{
-		Values: map[string]core.Suggestion{"sort": core.SuggestWords(sortOrders...)},
-		Args:   core.SuggestArchives,
+		Values: map[string]core.Suggestion{
+			"sort":   core.SuggestWords(sortOrders...),
+			"format": core.SuggestWords(formats...),
+		},
+		Args: core.SuggestArchives,
 	}.Action(mainAction)
 	core.RunApp(app, args)
 }

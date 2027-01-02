@@ -212,7 +212,11 @@ func restoreDirectory(f *zip.File, root *os.Root) error {
 
 // permissions returns the permissions of the entry, or the given ones if the archive has none.
 func permissions(f *zip.File, missing os.FileMode) os.FileMode {
-	if perm := f.Mode().Perm(); perm != 0 {
+	// The permissions of the other systems do not allow to enter directories.
+	const unix, darwin = 3, 19
+	creator := f.CreatorVersion >> 8
+	hasPermissions := creator == unix || creator == darwin
+	if perm := f.Mode().Perm(); perm != 0 && (hasPermissions || !f.Mode().IsDir()) {
 		return perm
 	}
 	return missing
@@ -301,6 +305,8 @@ type walker struct {
 	basePath string
 	baseName string
 	zipInfo  os.FileInfo
+	// visited are the directories already added, only for links to follow.
+	visited map[string]bool
 }
 
 func (w *walker) add(e *entry) error {
@@ -383,6 +389,7 @@ func (w *walker) walk(dirPath string, ancestors []os.FileInfo) error {
 	if len(fis) == 0 && internalPath != "" {
 		return w.addEmptyDirectory(self, internalPath)
 	}
+	w.checkRepeated(dirPath, internalPath)
 	slices.SortFunc(fis, func(a, b os.FileInfo) int { return strings.Compare(a.Name(), b.Name()) })
 	for _, fi := range fis {
 		if err := w.visit(filepath.ToSlash(filepath.Join(dirPath, fi.Name())), fi, ancestors); err != nil {
@@ -467,6 +474,21 @@ func (w *walker) listedDirectory(name string, known map[string]listedDirectory) 
 	}
 	known[name] = dir
 	return dir
+}
+
+// checkRepeated notices directories reached more than once, which is possible only following links.
+func (w *walker) checkRepeated(dirPath string, internalPath string) {
+	if !w.options.FollowSymlinks || w.options.Repeated == nil {
+		return
+	}
+	realPath, err := filepath.EvalSymlinks(dirPath)
+	if err != nil {
+		return
+	}
+	if w.visited[realPath] {
+		w.options.Repeated(internalPath)
+	}
+	w.visited[realPath] = true
 }
 
 // visit adds to the zip a file, a symbolic link or the contents of a directory.
@@ -555,6 +577,9 @@ type Options struct {
 	// pipes, sockets and devices, those in Files that can not be added and, following links,
 	// those that are broken or form a cycle.
 	Skipped func(name string, reason string)
+	// Repeated, if set, is called following links with the path in the zip of every directory
+	// already added with another path, before adding its contents again.
+	Repeated func(name string)
 }
 
 // CreateFlat build a zip containing inputPath.
@@ -659,6 +684,7 @@ func createZip(inputPath string, zipPath string, options Options, exclusions []*
 		options:    options,
 		exclusions: exclusions,
 		zipInfo:    zipInfo,
+		visited:    map[string]bool{},
 	}
 	if err := w.pipeline.close(w.addInput(inPath, inInfo)); err != nil {
 		return err
