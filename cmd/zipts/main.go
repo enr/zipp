@@ -19,6 +19,12 @@ import (
 	"github.com/enr/zipp/lib/core"
 )
 
+// manyRepeated is how many directories can be archived again, following links, before a warning.
+const manyRepeated = 100
+
+// maxSkippedShown is how many skipped files are listed, unless in verbose mode.
+const maxSkippedShown = 10
+
 const missingParamInputPath string = "Oops... I was expecting at least 1 argument: the path to zip."
 
 var (
@@ -147,7 +153,7 @@ func run(ctx context.Context, c runConfig) int {
 // createArchive returns the path of the archive, which has a suffix if there is already one with the same
 // timestamp, and the number of its entries.
 func createArchive(ctx context.Context, c runConfig, inputPath string, outputPath string) (string, int, error) {
-	entries := 0
+	entries, repeated := 0, 0
 	skipped := []string{}
 	options := zipext.Options{
 		Exclusions:     c.Exclude,
@@ -162,6 +168,13 @@ func createArchive(ctx context.Context, c runConfig, inputPath string, outputPat
 			skipped = append(skipped, fmt.Sprintf("skipped %s: %s", name, reason))
 		},
 	}
+	// Shown at once, and not at the end, because the archive could never be complete.
+	options.Repeated = func(name string) {
+		repeated++
+		if repeated == manyRepeated {
+			ui.Warnf("many directories are archived more than once because of links, such as %s: the archive could become very large, press Ctrl-C to stop", name)
+		}
+	}
 	stopProgress := ui.Progress("Compressing %s ...", filepath.Base(inputPath))
 	target := outputPath
 	err := zipext.CreateWithOptions(inputPath, target, options)
@@ -170,10 +183,19 @@ func createArchive(ctx context.Context, c runConfig, inputPath string, outputPat
 		err = zipext.CreateWithOptions(inputPath, target, options)
 	}
 	stopProgress()
-	for _, s := range skipped {
+	warnSkipped(skipped)
+	return target, entries, err
+}
+
+// warnSkipped shows the first skipped files: with links there can be thousands.
+func warnSkipped(skipped []string) {
+	for i, s := range skipped {
+		if i == maxSkippedShown && ui.Verbosity < core.VerbosityVerbose {
+			ui.Warnf("%d more files skipped, use --verbose to see them", len(skipped)-i)
+			return
+		}
 		ui.Warnf("%s", s)
 	}
-	return target, entries, err
 }
 
 func withSuffix(archivePath string, n int) string {

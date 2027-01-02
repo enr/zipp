@@ -365,7 +365,7 @@ func writeLayer(ctx context.Context, out *os.File, l *layer, content source) (er
 			return err
 		}
 		if entryName(f) != l.target {
-			if err := zw.Copy(f); err != nil {
+			if err := copyEntry(zw, f); err != nil {
 				return fmt.Errorf("error copying %s: %w", f.Name, err)
 			}
 			continue
@@ -387,6 +387,21 @@ func writeLayer(ctx context.Context, out *os.File, l *layer, content source) (er
 		return err
 	}
 	return bw.Flush()
+}
+
+// copyEntry copies an entry as it is, without decompressing it.
+func copyEntry(zw *zip.Writer, f *zip.File) error {
+	if !strings.HasSuffix(f.Name, "/") || f.UncompressedSize64 != 0 {
+		return zw.Copy(f)
+	}
+	// Java tools compress also directories: their empty content takes some bytes, refused by the zip writer.
+	header := f.FileHeader
+	header.Method = zip.Store
+	header.Flags &^= 0x8
+	header.CRC32 = 0
+	header.CompressedSize64 = 0
+	_, err := zw.CreateRaw(&header)
+	return err
 }
 
 func addFile(ctx context.Context, zw *zip.Writer, l *layer, content source) error {

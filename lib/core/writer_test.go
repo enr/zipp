@@ -353,3 +353,24 @@ func TestWriteFailureKeepsArchive(t *testing.T) {
 		t.Errorf("unexpected error %v", err)
 	}
 }
+
+func TestWriteCompressedDirectories(t *testing.T) {
+	// As written by Java: a directory with the compressed form of no data, and a data descriptor.
+	archive := buildZip(t, "", testEntry{"META-INF_", zip.Deflate, 0644, ""}, testEntry{"a.txt", zip.Deflate, 0644, "a"})
+	archive = bytes.ReplaceAll(archive, []byte("META-INF_"), []byte("META-INF/"))
+	if r, err := zip.NewReader(bytes.NewReader(archive), int64(len(archive))); err != nil || r.File[0].CompressedSize64 == 0 {
+		t.Fatalf("the directory has no compressed data, error %v", err)
+	}
+	file, zipPath := addedFile(t, archive)
+	if err := NewZipWriter(NewUI(VerbosityQuiet)).Write(WriterRequest{FileToAdd: file, InnerPath: "META-INF/", ZipPath: zipPath}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(zipPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, _ := readZip(t, data, "META-INF/added.txt")
+	if len(entries) != 3 || entries[0].name != "META-INF/" || entries[2].name != "META-INF/added.txt" {
+		t.Errorf("unexpected entries %v", entries)
+	}
+}

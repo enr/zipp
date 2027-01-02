@@ -4,51 +4,6 @@
 
 ---
 
-## [FEAT-01] `zipls`: output in formato JSON e CSV
-
-**Tipo**: Feature  
-**Componente**: `zipls`  
-**Priorità**: Media
-
-### Descrizione
-
-`zipls` produce attualmente solo output testuale non strutturato, incompatibile con pipeline di scripting o tool come `jq`. Aggiungere un flag `--format` che permetta di scegliere il formato di output.
-
-### Comportamento atteso
-
-```sh
-zipls archive.zip --format json
-zipls archive.zip --format csv
-```
-
-Output JSON (array di oggetti):
-
-```json
-[
-  { "name": "docs/index.adoc", "size": 12680, "size_human": "12.4 kB", "is_dir": false, "modified": "2024-03-01T10:00:00Z" },
-  { "name": "cmd/", "size": 0, "size_human": "0 B", "is_dir": true, "modified": "2024-02-28T08:30:00Z" }
-]
-```
-
-Output CSV (con header):
-
-```
-name,size,size_human,is_dir,modified
-docs/index.adoc,12680,12.4 kB,false,2024-03-01T10:00:00Z
-cmd/,0,0 B,true,2024-02-28T08:30:00Z
-```
-
-### Criteri di accettazione
-
-- [ ] Flag `--format` accetta i valori `text` (default), `json`, `csv`
-- [ ] Con `--format json` l'output è JSON valido, stampato su stdout
-- [ ] Con `--format csv` la prima riga è l'header, le righe successive i dati
-- [ ] I flag `-g`, `-e`, `-d`, `-s` restano compatibili con tutti i formati
-- [ ] Con `--format json` o `--format csv`, i messaggi di errore vanno su stderr (non inquinano stdout)
-- [ ] Aggiornare help e documentazione
-
----
-
 ## [FEAT-02] Completamento shell (Bash, Zsh, Fish)
 
 **Tipo**: Feature  

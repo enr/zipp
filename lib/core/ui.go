@@ -79,6 +79,13 @@ func (u *UI) Progress(format string, args ...interface{}) func() {
 	return u.clearProgress
 }
 
+// clearLine removes the indicator from the current line, without stopping it.
+func (u *UI) clearLine() {
+	if u.stopProgress != nil && isTerminal(u.stderr) {
+		fmt.Fprint(u.stderr, "\r\033[K")
+	}
+}
+
 func (u *UI) clearProgress() {
 	if u.stopProgress != nil {
 		u.stopProgress()
@@ -94,6 +101,7 @@ func (u *UI) Error(msg string) {
 // Warnf formats and prints a warning to stderr, unless in quiet mode.
 func (u *UI) Warnf(format string, args ...interface{}) {
 	if u.Warnings || u.Verbosity >= VerbosityMedium {
+		u.clearLine()
 		u.print(u.stderr, styleWarning, "Warning: "+fmt.Sprintf(format, args...))
 	}
 }
