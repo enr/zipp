@@ -1,0 +1,3 @@
+file: test/data/missing.txt
+inner: added.txt
+zip: test/data/corporate.ear

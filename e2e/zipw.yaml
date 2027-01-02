@@ -77,3 +77,67 @@ specs:
             - "complete -o filenames -F _zipw zipw"
         stderr:
           is_empty: true
+  params-file:
+    command:
+      working_dir: ..
+      exe: bin/zipw
+      args:
+        - "--dry-run"
+        - "--params"
+        - "test/data/zipw.yml"
+      ext:
+        windows: .exe
+    expectations:
+      status:
+        equals_to: 1
+      output:
+        stdout:
+          is_empty: true
+        stderr:
+          contains_all:
+            - "test/data/missing.txt"
+  dry-run:
+    command:
+      working_dir: ..
+      exe: bin/zipw
+      args:
+        - "--dry-run"
+        - "-f"
+        - "README.md"
+        - "-z"
+        - "test/data/corporate.ear"
+      ext:
+        windows: .exe
+    expectations:
+      status:
+        equals_to: 0
+      output:
+        stdout:
+          is_empty: true
+        stderr:
+          contains_all:
+            - "README.md"
+            - "No files written"
+  no-overwrite:
+    command:
+      working_dir: ..
+      exe: bin/zipw
+      args:
+        - "--no-overwrite"
+        - "-f"
+        - "README.md"
+        - "-i"
+        - "webapp.war"
+        - "-z"
+        - "test/data/corporate.ear"
+      ext:
+        windows: .exe
+    expectations:
+      status:
+        equals_to: 1
+      output:
+        stdout:
+          is_empty: true
+        stderr:
+          contains_all:
+            - "already exists"

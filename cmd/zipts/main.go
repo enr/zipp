@@ -3,10 +3,12 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
-	"path"
 	"path/filepath"
 	"strings"
 
@@ -35,14 +37,12 @@ type runConfig struct {
 	Exclude   []string
 	// FollowLinks archives the files symbolic links lead to, in place of the links.
 	FollowLinks bool
-	Verbose     bool
-	Quiet       bool
 	// Print writes only the archive path to Stdout, for use in scripts.
 	Print  bool
 	Stdout io.Writer
 }
 
-func mainAction(c *cli.Context) {
+func mainAction(c *cli.Context) error {
 	verbosity := core.VerbosityMedium
 	if c.Bool("verbose") {
 		verbosity = core.VerbosityVerbose
@@ -57,23 +57,23 @@ func mainAction(c *cli.Context) {
 			verbosity = core.VerbosityQuiet
 		}
 		ui = core.NewStderrUI(verbosity)
+		// A script should know that something is missing from the archive.
+		ui.Warnings = !c.Bool("quiet")
 	} else {
 		ui = core.NewUI(verbosity)
 	}
 
 	if len(c.Args()) < 1 {
 		ui.Error(missingParamInputPath)
-		ui.Errorf("Hint:  %s", core.Hint("missing_arg"))
+		ui.Hint(core.Hint("missing_arg"))
 		if !printPath {
 			cli.ShowAppHelp(c)
 		}
-		os.Exit(3)
+		return cli.NewExitError("", 3)
 	}
 
-	showHelp := func() {
-		if !printPath {
-			cli.ShowAppHelp(c)
-		}
+	if c.NArg() > 1 {
+		return core.UsageError("expected one path to zip, got also %q", c.Args().Get(1))
 	}
 	runConfig := runConfig{
 		Args:        c.Args(),
@@ -81,73 +81,116 @@ func mainAction(c *cli.Context) {
 		OutputDir:   c.String("out"),
 		Exclude:     c.StringSlice("exclude"),
 		FollowLinks: c.Bool("follow-links"),
-		Verbose:     c.Bool("verbose"),
-		Quiet:       c.Bool("quiet"),
 		Print:       printPath,
 		Stdout:      os.Stdout,
 	}
-	os.Exit(run(runConfig, showHelp))
+	ctx, stop := core.InterruptContext()
+	defer stop()
+	if code := run(ctx, runConfig); code != 0 {
+		return cli.NewExitError("", code)
+	}
+	return nil
 }
 
-func run(c runConfig, showHelp func()) int {
-	args := c.Args
-	noop := c.Noop
-	inputDirPath, err := resolveInputPath(args[0])
+func run(ctx context.Context, c runConfig) int {
+	inputDirPath, err := resolveInputPath(c.Args[0])
 	if err != nil {
-		ui.Errorf("Error reading input %s : %v", args[0], err)
+		ui.Errorf("Error reading input %s : %v", c.Args[0], err)
 		return 2
 	}
 	if !files.Exists(inputDirPath) {
 		ui.Errorf("%s not found. exit", inputDirPath)
-		ui.Errorf("Hint:  %s", core.Hint("file_not_found"))
-		if !noop || c.Print {
-			showHelp()
+		ui.Hint(core.Hint("file_not_found"))
+		if !c.Noop || c.Print {
 			return 3
 		}
 	}
-	outputDirectory := c.OutputDir
-	suffix := core.Timestamp()
-	targetFilePath, err := resolveOutputPath(inputDirPath, suffix, outputDirectory)
-	if noop && !c.Print {
-		ui.Lifecyclef("Output file: %s", targetFilePath)
+	targetFilePath, err := resolveOutputPath(inputDirPath, core.Timestamp(), c.OutputDir)
+	if c.Noop && !c.Print {
 		if err != nil {
 			ui.Errorf("Calling zipts in this way you have an error: %v", err)
+			return 0
 		}
+		ui.Lifecyclef("Output file: %s", targetFilePath)
 		return 0
 	}
 	if err != nil {
 		ui.Errorf("Error %v", err)
-		ui.Errorf("Hint:  %s", core.Hint("output_dir_not_found"))
+		if errors.Is(err, fs.ErrNotExist) {
+			ui.Hint(core.Hint("output_dir_not_found"))
+		}
 		return 4
 	}
-	if noop {
+	if c.Noop {
 		return printArchivePath(c.Stdout, targetFilePath)
 	}
-	ui.Confidentialf("Writing to: %s", targetFilePath)
-
-	stopSpinner := func() {}
-	if !c.Quiet && !c.Verbose {
-		stopSpinner = core.StartSpinner(fmt.Sprintf("Compressing %s ...", filepath.Base(inputDirPath)))
+	targetFilePath, entries, err := createArchive(ctx, c, inputDirPath, targetFilePath)
+	if ctx.Err() != nil && err != nil {
+		ui.Error("Interrupted, no archive created")
+		return core.ExitInterrupted
 	}
-
-	err = zipext.CreateWithOptions(inputDirPath, targetFilePath, zipext.Options{
-		Exclusions:     c.Exclude,
-		FollowSymlinks: c.FollowLinks,
-	})
-	stopSpinner()
-
 	if err != nil {
 		ui.Errorf("Error creating %s : %v", targetFilePath, err)
-		if files.Exists(targetFilePath) {
-			os.Remove(targetFilePath)
+		var pathErr *fs.PathError
+		if errors.As(err, &pathErr) && pathErr.Path == targetFilePath && errors.Is(err, fs.ErrPermission) {
+			ui.Hint(core.Hint("output_not_writable"))
 		}
 		return 5
 	}
-	ui.Successf("Completed %s", targetFilePath)
+	ui.Successf("Completed %s%s", targetFilePath, summary(targetFilePath, entries))
 	if c.Print {
 		return printArchivePath(c.Stdout, targetFilePath)
 	}
 	return 0
+}
+
+// createArchive returns the path of the archive, which has a suffix if there is already one with the same
+// timestamp, and the number of its entries.
+func createArchive(ctx context.Context, c runConfig, inputPath string, outputPath string) (string, int, error) {
+	entries := 0
+	skipped := []string{}
+	options := zipext.Options{
+		Exclusions:     c.Exclude,
+		FollowSymlinks: c.FollowLinks,
+		NoOverwrite:    true,
+		Context:        ctx,
+		Added: func(name string) {
+			entries++
+			ui.Confidentialf("Added %s", name)
+		},
+		Skipped: func(name string, reason string) {
+			skipped = append(skipped, fmt.Sprintf("skipped %s: %s", name, reason))
+		},
+	}
+	stopProgress := ui.Progress("Compressing %s ...", filepath.Base(inputPath))
+	target := outputPath
+	err := zipext.CreateWithOptions(inputPath, target, options)
+	for i := 2; errors.Is(err, fs.ErrExist); i++ {
+		target = withSuffix(outputPath, i)
+		err = zipext.CreateWithOptions(inputPath, target, options)
+	}
+	stopProgress()
+	for _, s := range skipped {
+		ui.Warnf("%s", s)
+	}
+	return target, entries, err
+}
+
+func withSuffix(archivePath string, n int) string {
+	return fmt.Sprintf("%s-%d.zip", strings.TrimSuffix(archivePath, ".zip"), n)
+}
+
+// summary describes the archive, or is empty if it can not be read.
+func summary(archivePath string, entries int) string {
+	fi, err := os.Stat(archivePath)
+	if err != nil {
+		return ""
+	}
+	noun := "entries"
+	if entries == 1 {
+		noun = "entry"
+	}
+	return fmt.Sprintf(" (%d %s, %s)", entries, noun, core.HumanSize(uint64(fi.Size())))
 }
 
 // printArchivePath writes the bare path, with no styling, so that it can be captured by scripts.
@@ -169,7 +212,7 @@ func main() {
 		cli.BoolFlag{Name: "quiet, q", Usage: "quiet mode"},
 		cli.BoolFlag{Name: "verbose, V", Usage: "verbose mode"},
 		cli.BoolFlag{Name: "print, p", Usage: "print only the absolute path of the archive to stdout, for use in scripts"},
-		cli.StringFlag{Name: "out, o", Usage: "output directory"},
+		cli.StringFlag{Name: "out, o", Usage: "output directory (defaults to the current one, or to the one containing the input if the input is the current one)"},
 		cli.StringSliceFlag{Name: "exclude, x", Usage: "exclude files matching regular expression (repeatable)"},
 		cli.BoolFlag{Name: "follow-links, L", Usage: "archive the files symbolic links lead to, even outside the input directory, instead of the links"},
 		core.CompletionFlag,
@@ -177,11 +220,8 @@ func main() {
 	app.Action = core.Completion{
 		Values: map[string]core.Suggestion{"out": core.SuggestDirectories},
 		Args:   core.SuggestFiles,
-	}.Action(func(c *cli.Context) error {
-		mainAction(c)
-		return nil
-	})
-	app.Run(os.Args)
+	}.Action(mainAction)
+	core.RunApp(app, os.Args)
 }
 
 func resolveInputPath(arg string) (string, error) {
@@ -194,16 +234,15 @@ func resolveInputPath(arg string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	inputDirPath = filepath.FromSlash(inputDirPath)
-	inputDirPath = strings.TrimRight(inputDirPath, string(os.PathSeparator))
 	ui.Confidentialf("Resolved input path %s", inputDirPath)
 	return inputDirPath, nil
 }
 
+// resolveOutputPath returns the path of the archive: in the output directory, by default the current one.
+// The archive is never created in the directory to zip, where the next ones would include it:
+// in that case it is placed next to the directory.
 func resolveOutputPath(inputPathArg, timestamp, outputDirectoryArg string) (string, error) {
-	if outputDirectoryArg == "" {
-		outputDirectoryArg = "."
-	}
+	explicit := strings.TrimSpace(outputDirectoryArg) != ""
 	outputDirectory, err := filepath.Abs(strings.TrimSpace(outputDirectoryArg))
 	if err != nil {
 		return "", err
@@ -212,15 +251,32 @@ func resolveOutputPath(inputPathArg, timestamp, outputDirectoryArg string) (stri
 	if err != nil {
 		return "", err
 	}
-	if outputDirectory == inputPath {
-		outputDirectory = filepath.Dir(inputPath)
+	outputInfo, err := os.Stat(outputDirectory)
+	if err != nil {
+		return "", fmt.Errorf("Output directory should exist: %w", err)
 	}
-	if !files.IsDir(outputDirectory) {
-		return "", fmt.Errorf("Path %s not found. Output directory should exist", outputDirectory)
+	if !outputInfo.IsDir() {
+		return "", fmt.Errorf("Path %s is not a directory", outputDirectory)
+	}
+	// Compared by identity because one of the two can be reached through a link.
+	if inputInfo, err := os.Stat(inputPath); err == nil && os.SameFile(inputInfo, outputInfo) {
+		outputDirectory = filepath.Dir(inputPath)
+		if explicit {
+			ui.Warnf("the output directory is the one to zip: the archive goes next to it, in %s", outputDirectory)
+		}
+	} else if isInside(outputDirectory, inputPath) {
+		ui.Warnf("the output directory is inside the one to zip: the archives already there are added too, unless excluded with -x")
 	}
 	baseName := filepath.Base(inputPath)
-	targetFilePath := baseName + "-" + timestamp + ".zip"
-	targetFilePath = filepath.FromSlash(path.Join(outputDirectory, targetFilePath))
+	if baseName == string(os.PathSeparator) {
+		baseName = "root"
+	}
+	targetFilePath := filepath.Join(outputDirectory, baseName+"-"+timestamp+".zip")
 	ui.Confidentialf("Resolved output path: %s", targetFilePath)
 	return targetFilePath, nil
+}
+
+func isInside(dir string, parent string) bool {
+	rel, err := filepath.Rel(parent, dir)
+	return err == nil && rel != "." && filepath.IsLocal(rel)
 }

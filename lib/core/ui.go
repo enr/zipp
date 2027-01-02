@@ -20,6 +20,7 @@ const (
 var (
 	styleError     = lipgloss.NewStyle().Foreground(lipgloss.Color("1"))
 	styleSuccess   = lipgloss.NewStyle().Foreground(lipgloss.Color("2"))
+	styleWarning   = lipgloss.NewStyle().Foreground(lipgloss.Color("3"))
 	styleLifecycle = lipgloss.NewStyle().Foreground(lipgloss.Color("4"))
 	styleDim       = lipgloss.NewStyle().Faint(true)
 )
@@ -29,6 +30,10 @@ type UI struct {
 	Verbosity int
 	stdout    io.Writer
 	stderr    io.Writer
+	// Warnings shows the warnings also in quiet mode.
+	Warnings bool
+	// stopProgress clears the indicator started by Progress.
+	stopProgress func()
 }
 
 // NewUI returns a UI writing to os.Stdout/Stderr at the given verbosity level.
@@ -48,8 +53,56 @@ func NewStderrUI(verbosity int) *UI {
 	return u
 }
 
+// print writes a line, with colors only if they are wanted.
+func (u *UI) print(w io.Writer, style lipgloss.Style, msg string) {
+	if ColorEnabled(w) {
+		msg = style.Render(msg)
+	}
+	fmt.Fprintln(w, msg)
+}
+
+// ColorEnabled reports whether colors can be used writing to w: it must be a terminal and NO_COLOR must not be set.
+func ColorEnabled(w io.Writer) bool {
+	return os.Getenv("NO_COLOR") == "" && isTerminal(w)
+}
+
+func isTerminal(w io.Writer) bool {
+	f, ok := w.(*os.File)
+	return ok && (isatty.IsTerminal(f.Fd()) || isatty.IsCygwinTerminal(f.Fd()))
+}
+
+// Progress shows an indicator on the terminal until the returned function is called, or a question is asked.
+func (u *UI) Progress(format string, args ...interface{}) func() {
+	if u.Verbosity == VerbosityMedium {
+		u.stopProgress = StartSpinner(fmt.Sprintf(format, args...))
+	}
+	return u.clearProgress
+}
+
+func (u *UI) clearProgress() {
+	if u.stopProgress != nil {
+		u.stopProgress()
+		u.stopProgress = nil
+	}
+}
+
+// Error prints an error message to stderr.
 func (u *UI) Error(msg string) {
-	fmt.Fprintln(u.stderr, styleError.Render(msg))
+	u.print(u.stderr, styleError, msg)
+}
+
+// Warnf formats and prints a warning to stderr, unless in quiet mode.
+func (u *UI) Warnf(format string, args ...interface{}) {
+	if u.Warnings || u.Verbosity >= VerbosityMedium {
+		u.print(u.stderr, styleWarning, "Warning: "+fmt.Sprintf(format, args...))
+	}
+}
+
+// Hint prints a suggestion to stderr, unless it is empty.
+func (u *UI) Hint(hint string) {
+	if hint != "" {
+		u.print(u.stderr, styleWarning, "Hint:  "+hint)
+	}
 }
 
 // Errorf formats and prints an error message to stderr.
@@ -60,31 +113,32 @@ func (u *UI) Errorf(format string, args ...interface{}) {
 // Successf formats and prints a success message when verbosity >= VerbosityMedium.
 func (u *UI) Successf(format string, args ...interface{}) {
 	if u.Verbosity >= VerbosityMedium {
-		fmt.Fprintln(u.stdout, styleSuccess.Render(fmt.Sprintf(format, args...)))
+		u.print(u.stdout, styleSuccess, fmt.Sprintf(format, args...))
 	}
 }
 
 // Lifecyclef formats and prints a lifecycle message when verbosity >= VerbosityMedium.
 func (u *UI) Lifecyclef(format string, args ...interface{}) {
 	if u.Verbosity >= VerbosityMedium {
-		fmt.Fprintln(u.stdout, styleLifecycle.Render(fmt.Sprintf(format, args...)))
+		u.print(u.stdout, styleLifecycle, fmt.Sprintf(format, args...))
 	}
 }
 
 // Confidentialf formats and prints a dimmed message to stderr when verbosity >= VerbosityVerbose.
 func (u *UI) Confidentialf(format string, args ...interface{}) {
 	if u.Verbosity >= VerbosityVerbose {
-		fmt.Fprintln(u.stderr, styleDim.Render(fmt.Sprintf(format, args...)))
+		u.print(u.stderr, styleDim, fmt.Sprintf(format, args...))
 	}
 }
 
-func isInteractive() bool {
+// IsInteractive reports whether the user can answer questions.
+func IsInteractive() bool {
 	return isatty.IsTerminal(os.Stdin.Fd()) || isatty.IsCygwinTerminal(os.Stdin.Fd())
 }
 
 func newForm(groups ...*huh.Group) *huh.Form {
 	f := huh.NewForm(groups...)
-	if !isInteractive() {
+	if !IsInteractive() {
 		f = f.WithAccessible(true)
 	}
 	return f
@@ -92,7 +146,8 @@ func newForm(groups ...*huh.Group) *huh.Form {
 
 // Confirm shows an interactive yes/no prompt. Returns the boolean result.
 func (u *UI) Confirm(title string, defaultValue bool) (bool, error) {
-	var result bool = defaultValue
+	u.clearProgress()
+	result := defaultValue
 	err := newForm(
 		huh.NewGroup(
 			huh.NewConfirm().

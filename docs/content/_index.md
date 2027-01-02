@@ -40,6 +40,18 @@ Parameters can also be passed via a YAML file:
 $ zipw -p zipw.yml
 ```
 
+The other entries are copied as they are, with their permissions, dates, order and compression, and the archive is replaced only when the new one is complete.
+
+In the YAML file, `inner` is optional; options given on the command line prevail over the file:
+
+```yaml
+file: README.md
+zip: app.zip
+inner: docs/readme.md
+```
+
+Without `-i`, the path in the archive is the path of the file, without the leading `/` or `../`. If the inner path ends with `/`, or is a directory of the archive, the file is added to that directory.
+
 Symbolic links in the archive are preserved. `zipw` does not write through them: if the inner path crosses a link, it reports an error.
 
 If neither `-f` nor `-p` is provided, `zipw` enters interactive mode and prompts for the parameters.
@@ -56,8 +68,8 @@ Available flags:
 |------|-------------|
 | `-f, --file`     | File to add to the archive |
 | `-z, --zip`      | Zip archive to update |
-| `-i, --inner`    | Inner path inside the archive (defaults to the source file path) |
-| `-p, --params`   | YAML file containing parameters |
+| `-i, --inner`    | Inner path inside the archive (defaults to the source file path; ending with `/` adds the file to that directory) |
+| `-p, --params`   | YAML file containing parameters: `file`, `zip`, `inner` |
 | `-N, --dry-run`  | Print what would happen without modifying any file |
 | `--force`        | Overwrite existing entries without prompting |
 | `--no-overwrite` | Abort with an error if the entry already exists |
@@ -104,6 +116,14 @@ $ zipls --sort size dist/zipp-0.7.0-dev_linux_amd64.zip
 $ zipls --sort date --reverse dist/zipp-0.7.0-dev_linux_amd64.zip
 ```
 
+Print only the names, one per line, for use in scripts:
+
+```bash
+$ zipls --names dist/zipp-0.7.0-dev_linux_amd64.zip | grep readme
+```
+
+Symbolic links are shown with their target, as `name -> target`. In the table, control characters in names are escaped.
+
 Available flags:
 
 | Flag | Description |
@@ -113,6 +133,7 @@ Available flags:
 | `-d, --dir`     | Show only directories |
 | `-s, --size`    | Show file size |
 | `-t, --time`    | Show modification time |
+| `-n, --names`   | Print only the names, one per line, for use in scripts |
 | `--sort`        | Sort order: `none` (default), `name`, `size`, `date` |
 | `-r, --reverse` | Reverse sort order |
 | `--completion` | Print the completion script for a shell: `bash`, `zsh` or `fish` |
@@ -124,7 +145,7 @@ Create a zip file with timestamp suffix:
 ```bash
 $ zipts testdata/
 Zipping  /home/enrico/Projects/zipp/testdata
-Completed /home/enrico/Projects/zipp/testdata-20210227173843.zip
+Completed /home/enrico/Projects/zipp/testdata-20210227173843.zip (12 entries, 34.5 kB)
 ```
 
 It is possible to exclude files from zip:
@@ -133,7 +154,9 @@ It is possible to exclude files from zip:
 $ zipts -x '\.git/' -x '\.log$' .
 ```
 
-Exclusions are regular expressions, not shell patterns such as `*.log`: if one is not valid, `zipts` reports an error and does not create the archive.
+Exclusions are regular expressions, not shell patterns such as `*.log`: if one is not valid, `zipts` reports an error and does not create the archive. A directory whose path followed by `/` matches, as with `-x 'node_modules/'`, is skipped without reading it.
+
+Pipes, sockets and devices can not be archived: they are skipped with a warning.
 
 Symbolic links inside the directory are stored as links: the files they lead to are not added to the archive, so a link leading outside the directory does not work on another computer.
 
@@ -143,7 +166,7 @@ To archive the files in place of the links, use `-L`:
 $ zipts -L .
 ```
 
-Use `-L` only on directories you trust: a link can lead anywhere, for example to `~/.ssh`, and those files would end up in the archive. With `-L`, broken links, and links leading back to a directory that contains them, are skipped.
+Use `-L` only on directories you trust: a link can lead anywhere, for example to `~/.ssh`, and those files would end up in the archive. With `-L`, broken links, and links leading back to a directory that contains them, are skipped. A directory reached through several links is archived once for each of them: when directories link to each other the archive can become much larger than the input.
 
 To leave a link out, exclude it: `-x 'path/to/link$'`.
 
@@ -152,6 +175,12 @@ Write the archive to a specific output directory:
 ```bash
 $ zipts -o /tmp/backups .
 ```
+
+Without `-o` the archive is created in the current directory. The exception is when that is the directory to zip, as in `zipts .`: the archive goes next to it, so that the next one does not include it. The same happens, with a warning, if `-o` is the directory to zip.
+
+If `-o` is a directory inside the one to zip, the archives already there are added to the new one. To leave them out, exclude them: `zipts -o backups -x '/backups/' .`
+
+An existing archive is never overwritten: if there is already one with the same timestamp, the name of the new one ends with `-2`.
 
 Preview the output path without creating the archive:
 
@@ -168,7 +197,7 @@ scp "$archive" backup@example.com:
 ```
 
 With `-N -p` the path is printed without creating the archive.
-Flags must come before the input path.
+Flags can be before or after the input path. To zip a path starting with `-`, write `--` before it.
 
 Available flags:
 
@@ -176,7 +205,7 @@ Available flags:
 |------|-------------|
 | `-x, --exclude` | Exclude files matching regular expression (repeatable) |
 | `-L, --follow-links` | Archive the files symbolic links lead to, even outside the input directory, instead of the links |
-| `-o, --out`     | Output directory (defaults to parent of input path) |
+| `-o, --out`     | Output directory (defaults to the current one, or to its parent if the input is the current one) |
 | `-N, --noop`    | Print output path without creating the archive |
 | `-p, --print`   | Print only the absolute path of the archive to stdout, for use in scripts |
 | `-q, --quiet`   | Quiet mode |

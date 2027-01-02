@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"io/ioutil"
 	"os"
 
 	"github.com/urfave/cli"
@@ -34,6 +33,9 @@ func mainAction(c *cli.Context) error {
 	}
 	ui = core.NewUI(verbosity)
 
+	if c.NArg() > 0 {
+		return core.UsageError("unexpected argument %q", c.Args().First())
+	}
 	params, err := loadParams(c)
 	if err != nil {
 		return err
@@ -44,61 +46,77 @@ func mainAction(c *cli.Context) error {
 
 	ui.Confidentialf("Adding file=%s to zip=%s in path inner=%s", params.FileToAdd, params.ZipPath, params.InnerPath)
 
-	stopSpinner := func() {}
-	if !c.Bool("quiet") && !c.Bool("verbose") && !params.DryRun {
-		stopSpinner = core.StartSpinner(fmt.Sprintf("Updating %s ...", params.ZipPath))
+	ctx, stop := core.InterruptContext()
+	defer stop()
+	stopProgress := func() {}
+	if !params.DryRun {
+		stopProgress = ui.Progress("Updating %s ...", params.ZipPath)
 	}
+	err = core.NewZipWriter(ui).WriteContext(ctx, params)
+	stopProgress()
 
-	zipWriter := core.NewZipWriter(ui)
-	err = zipWriter.Write(params)
-	stopSpinner()
-
+	if ctx.Err() != nil && err != nil {
+		ui.Errorf("Interrupted, %s not changed", params.ZipPath)
+		return cli.NewExitError("", core.ExitInterrupted)
+	}
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Hint:  %s\n", core.Hint("entry_not_found"))
-		return exitErrorf(1, "Error processing %s: %s", params.ZipPath, err.Error())
+		return exitError(1, core.HintFor(err), "Error adding %q to %q: %v", params.FileToAdd, params.ZipPath, err)
+	}
+	if !params.DryRun {
+		ui.Successf("Completed %s", params.ZipPath)
 	}
 	return nil
 }
 
-func exitErrorf(exitCode int, template string, args ...interface{}) error {
-	ui.Errorf(`Something gone wrong:`)
-	return cli.NewExitError(fmt.Sprintf(template, args...), exitCode)
+func exitError(exitCode int, hint string, template string, args ...interface{}) error {
+	ui.Errorf(template, args...)
+	ui.Hint(hint)
+	return cli.NewExitError("", exitCode)
 }
 
+// loadParams reads the parameters from the options, which prevail over those in the params file.
 func loadParams(c *cli.Context) (core.WriterRequest, error) {
 	params := core.WriterRequest{}
-
-	fileToAdd := c.String("file")
-	innerPath := c.String("inner")
-	zipPath := c.String("zip")
 	paramsFile := c.String("params")
+	interactive := c.String("file") == "" && paramsFile == ""
 
-	ui.Confidentialf("Adding file=%s to zip=%s in path inner=%s using file params=%s", fileToAdd, zipPath, innerPath, paramsFile)
-
-	if fileToAdd == "" && paramsFile == "" {
+	if interactive {
 		useParamsFile, _ := ui.Confirm("Do you want to use a params file?", true)
 		if useParamsFile {
 			paramsFile, _ = ui.Input("Which params file?", "zipw.yml", "zipw.yml")
-			yamlFile, err := ioutil.ReadFile(paramsFile)
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "Hint:  %s\n", core.Hint("params_file_missing"))
-				return params, exitErrorf(2, "Params file not found %s", paramsFile)
-			}
-			err = yaml.Unmarshal(yamlFile, &params)
-			if err != nil {
-				return params, exitErrorf(1, "Unmarshal: %v", err)
-			}
-		} else {
-			params.FileToAdd = fileToAdd
-			params.InnerPath = innerPath
-			params.ZipPath = zipPath
 		}
-	} else {
-		params.FileToAdd = fileToAdd
-		params.InnerPath = innerPath
-		params.ZipPath = zipPath
+	}
+	if paramsFile != "" {
+		if err := readParamsFile(paramsFile, &params); err != nil {
+			return params, err
+		}
+	}
+	for name, param := range map[string]*string{"file": &params.FileToAdd, "zip": &params.ZipPath, "inner": &params.InnerPath} {
+		if c.IsSet(name) {
+			*param = c.String(name)
+		}
+	}
+	if interactive && paramsFile == "" {
+		params.FileToAdd, _ = ui.Input("Which file do you want to add?", "", "")
+		if params.ZipPath == "" {
+			params.ZipPath, _ = ui.Input("To which archive?", "", "")
+		}
+		if params.InnerPath == "" {
+			params.InnerPath, _ = ui.Input("In which path inside the archive?", "the same of the file", "")
+		}
 	}
 	return params, nil
+}
+
+func readParamsFile(paramsFile string, params *core.WriterRequest) error {
+	content, err := os.ReadFile(paramsFile)
+	if err != nil {
+		return exitError(2, core.Hint("params_file_missing"), "Params file not found %s", paramsFile)
+	}
+	if err := yaml.Unmarshal(content, params); err != nil {
+		return exitError(1, "", "Invalid params file %s: %v", paramsFile, err)
+	}
+	return nil
 }
 
 func runApp(args []string) {
@@ -112,8 +130,8 @@ func runApp(args []string) {
 		cli.BoolFlag{Name: "verbose, V", Usage: "verbose mode"},
 		cli.StringFlag{Name: "file, f", Value: "", Usage: "the file to add"},
 		cli.StringFlag{Name: "zip, z", Value: "", Usage: "the zip archive to update"},
-		cli.StringFlag{Name: "inner, i", Value: "", Usage: "inner path inside the archive (defaults to the file path)"},
-		cli.StringFlag{Name: "params, p", Value: "", Usage: "YAML file containing parameters"},
+		cli.StringFlag{Name: "inner, i", Value: "", Usage: "path inside the archive (defaults to the file path; ending with / adds the file to that directory)"},
+		cli.StringFlag{Name: "params, p", Value: "", Usage: "YAML file containing parameters: file, zip, inner"},
 		cli.BoolFlag{Name: "dry-run, N", Usage: "print what would happen without modifying any file"},
 		cli.BoolFlag{Name: "force", Usage: "overwrite existing entries without prompting"},
 		cli.BoolFlag{Name: "no-overwrite", Usage: "abort with an error if the entry already exists"},
@@ -127,5 +145,5 @@ func runApp(args []string) {
 			"params": core.SuggestFiles,
 		},
 	}.Action(mainAction)
-	app.Run(args)
+	core.RunApp(app, args)
 }
